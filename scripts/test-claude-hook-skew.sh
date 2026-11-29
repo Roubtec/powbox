@@ -1135,8 +1135,10 @@ fi
 # --- Test 33: a peer HOLDING the lock past the wait -> skipped, left as found ---
 # A synthetic holder stands in for a peer frozen mid-transaction. The hook must
 # give up after its (shortened) wait rather than sit out the holder, change
-# neither the file nor its marker, and say so; the NEXT start, with the lock
-# free, takes the refresh it deferred — a deferral, not a disablement.
+# neither the file nor its marker, and say so — while the instruction file and
+# settings.json still refresh on that SAME contended start, checked before the
+# next one re-renders them anyway. The NEXT start, with the lock free, takes the
+# refresh it deferred — a deferral, not a disablement.
 if ! command -v flock >/dev/null 2>&1; then
 	sk "lock held past the wait: skipped, file and marker as found (no flock here to hold it with)"
 else
@@ -1146,6 +1148,8 @@ else
 	# `exec sleep` makes $! the very process holding fd 9, so killing it frees the lock.
 	(exec 9>>"$CFG/$SL_LOCK_NAME" && flock 9 && : >"$SL_LOCK_READY" && exec sleep 60) &
 	SL_HOLDER=$!
+	# A suite that dies before the kill below must not leave the holder behind.
+	trap 'kill "$SL_HOLDER" 2>/dev/null || true; rm -rf "$WORK_ROOT"' EXIT
 	for _ in $(seq 1 50); do
 		[ -e "$SL_LOCK_READY" ] && break
 		sleep 0.1
@@ -1157,8 +1161,10 @@ else
 	SL_NOTE="$(cat "$CFG.stderr" 2>/dev/null || true)"
 	SL_DST_HELD="$(cat "$DST" 2>/dev/null || true)"
 	SL_MK_HELD="$(cat "$MK" 2>/dev/null || true)"
+	if sl_independent "$CFG" v2; then SL_INDEP_HELD=yes; else SL_INDEP_HELD=no; fi
 	kill "$SL_HOLDER" 2>/dev/null || true
 	wait "$SL_HOLDER" 2>/dev/null || true
+	trap 'rm -rf "$WORK_ROOT"' EXIT
 	RC2="$(sl_rc "$CFG" "$SL_SEED_ERR")"
 	SL_ENV=()
 	if [ -e "$SL_LOCK_READY" ] &&
@@ -1167,11 +1173,12 @@ else
 		[ "$SL_DST_HELD" = "v1" ] &&
 		[ "$SL_MK_HELD" = "$MK_BEFORE" ] &&
 		[[ $SL_NOTE == *'held '*"$SL_LOCK_NAME"* ]] &&
+		[ "$SL_INDEP_HELD" = yes ] &&
 		sl_refreshed_and_paired "$CFG" &&
 		sl_independent "$CFG" v2; then
-		ok "lock held past the wait: skipped with a note, file and marker as found, next start refreshes"
+		ok "lock held past the wait: skipped with a note, file and marker as found, others still refresh, next start refreshes"
 	else
-		no "lock held past the wait: skipped with a note, file and marker as found, next start refreshes (rc=$RC/$RC2, ${SL_ELAPSED}s, statusline=$SL_DST_HELD, stderr=$SL_NOTE)"
+		no "lock held past the wait: skipped with a note, file and marker as found, others still refresh, next start refreshes (rc=$RC/$RC2, ${SL_ELAPSED}s, statusline=$SL_DST_HELD, others-while-held=$SL_INDEP_HELD, stderr=$SL_NOTE)"
 	fi
 fi
 

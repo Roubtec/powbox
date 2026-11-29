@@ -11,7 +11,7 @@
 #   5. the cross-container LOCK around that seed's transaction (tests 31-33, task
 #      002h): each fallback shape, asserted against the outcome it documents, and
 #   6. a destination that CHANGES between the decision and the publish (tests
-#      34-37, task 002i), with the writer injected deterministically inside the
+#      34-38, task 002i), with the writer injected deterministically inside the
 #      gap by a stub for a command that runs there.
 #
 # Test numbers are assertion numbers: every numbered block makes exactly one
@@ -1321,6 +1321,45 @@ else
 		ok "fresh seed, created after the existence test: writer's file kept, unmarked, noted, others still refresh"
 	else
 		no "fresh seed, created after the existence test: writer's file kept, unmarked, noted, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), marker=$([ -e "$MK" ] && echo present || echo absent))"
+	fi
+fi
+
+# --- Test 38: no hard links, path RECREATED before the put-back -> kept --------
+# On a volume refusing hard links the install fails and the taken copy goes back
+# by rename, the one put-back that is not a link. A writer recreating the path
+# just before that rename must keep its file — pre-fix a plain `mv -T` replaced
+# it — and the taken copy then stays aside, named. The `ln` stub refuses every
+# link as such a volume would; the `mv` stub writes "edit-3" to the path right
+# before the put-back rename runs.
+SL_GAP_NOLINK_BIN="$WORK_ROOT/bin-gap-nolink"
+SL_NOLINK_LN_STUB='exit 1'
+SL_PUTBACK_MV_STUB="$(
+	cat <<'STUB'
+case "$2" in
+*/statusline-command.sh.powbox-replaced.*) printf 'edit-3\n' >"$3" ;;
+esac
+exec "$REAL" "$@"
+STUB
+)"
+if ! { sl_bin_with_stub "$SL_GAP_NOLINK_BIN" ln "$SL_NOLINK_LN_STUB" &&
+	sl_add_stub "$SL_GAP_NOLINK_BIN" mv "$SL_PUTBACK_MV_STUB"; }; then
+	sk "no hard links, recreated before the put-back: writer's file kept, taken copy saved (no usable stub PATH here)"
+else
+	sl_lock_case_setup
+	MK_BEFORE="$(cat "$MK")"
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR" "$SL_GAP_NOLINK_BIN")"
+	SL_ASIDE="$(find "$CFG" -maxdepth 1 -name 'statusline-command.sh.powbox-replaced.*' -print 2>/dev/null)"
+	if [ "$RC" = 0 ] &&
+		[ "$(cat "$DST" 2>/dev/null)" = "edit-3" ] &&
+		[ -n "$SL_ASIDE" ] && [ "$(printf '%s\n' "$SL_ASIDE" | wc -l)" -eq 1 ] &&
+		[ "$(cat "$SL_ASIDE" 2>/dev/null)" = "v1" ] &&
+		grep -qF "saved as $SL_ASIDE" "$CFG.stderr" &&
+		[ "$(grep -v '^notified_epoch=' "$MK")" = "$MK_BEFORE" ] &&
+		[ -z "$(find "$CFG" -maxdepth 1 -name 'statusline-command.sh.*' ! -name 'statusline-command.sh.powbox-replaced.*' -print -quit 2>/dev/null)" ] &&
+		sl_independent "$CFG" v2; then
+		ok "no hard links, recreated before the put-back: writer's file kept, taken copy saved and announced, others still refresh"
+	else
+		no "no hard links, recreated before the put-back: writer's file kept, taken copy saved and announced, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), aside=$SL_ASIDE, stderr=$(cat "$CFG.stderr" 2>/dev/null))"
 	fi
 fi
 

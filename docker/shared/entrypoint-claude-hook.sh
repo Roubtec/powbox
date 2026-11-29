@@ -160,11 +160,13 @@ statusline_link() {
 
 # statusline_restore <aside> <dst> — put a destination statusline_publish took
 # aside back, without clobbering whatever a writer has put at <dst> since. The
-# rename fallback is only for a volume refusing hard links, where leaving the
-# original stranded under the aside name would be worse than the narrow
-# check-then-rename it costs. Whatever stays at <aside> is announced on the spot,
-# unthrottled, because it then holds bytes nothing else does and this state
-# arises once.
+# rename fallback is for a volume refusing hard links, and is no-clobber too:
+# `mv -n` asks for renameat2(RENAME_NOREPLACE), atomic where the filesystem has
+# it and coreutils' own check-then-rename where it does not. Whether it moved is
+# read back from <aside> rather than from its status, because the status of a
+# skip differs between coreutils releases. Whatever stays at <aside> is announced
+# on the spot, unthrottled, because it then holds bytes nothing else does and
+# this state arises once.
 statusline_restore() {
 	local rc=0
 	statusline_link "$1" "$2" || rc=$?
@@ -176,8 +178,10 @@ statusline_restore() {
 		echo "Note: $2 was rewritten while powbox was replacing it; the newer copy stays there and the one before it was saved as $1." >&2
 		return 0
 	fi
-	mv -T "$1" "$2" 2>/dev/null ||
+	mv -nT "$1" "$2" 2>/dev/null || true
+	if [ -e "$1" ] || [ -L "$1" ]; then
 		echo "Note: could not put $2 back after taking it aside; it was saved as $1." >&2
+	fi
 	return 0
 }
 
@@ -320,7 +324,7 @@ seed_statusline() {
 	# the next start then seeds afresh: unannounced, but recoverable. Both forms
 	# need hard links, which every local Docker/Podman volume provides; on a
 	# volume refusing them every publish reports "could not write" and a taken
-	# copy goes back by rename.
+	# copy goes back by a no-clobber rename (see statusline_restore).
 	if [ "$rc" -eq 2 ]; then
 		statusline_note_once "Note: $STATUSLINE_DST was written by something else while powbox was updating it, so that copy was kept."
 		return 0

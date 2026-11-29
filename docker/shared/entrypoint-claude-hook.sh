@@ -69,12 +69,13 @@ IMAGE_EPOCH=$(cat "$AGENT_SEED_DIR/build-epoch" 2>/dev/null || echo 0)
 # by command kept missing cases and each miss was a silent, permanent one:
 #
 #   A. EVERY PUBLISH IS ATOMIC. Nothing here writes a live path in place: each
-#      write goes to a mktemp sibling in the same directory and is renamed over
-#      the target. So a reader — including another powbox container, since the
-#      claude-config volume is SHARED by all of them — sees either the whole old
-#      file or the whole new one, never a truncated middle, and any failure
-#      leaves the original exactly as it was, which is what makes the "left as
-#      found" note true. In-place `cp`/`>` opens the destination with O_TRUNC, so
+#      write goes to a mktemp sibling in the same directory and is renamed or
+#      hard-linked onto the target. So a reader — including another powbox
+#      container, since the claude-config volume is SHARED by all of them — sees
+#      a whole file, never a truncated middle (and, only while a statusline
+#      refresh holds the old copy aside, no file at all; see statusline_publish),
+#      and any failure leaves the original as it was, which is what makes the
+#      "left as found" note true. In-place `cp`/`>` opens the destination with O_TRUNC, so
 #      a failure AFTER that open (ENOSPC, EIO) left a corrupt statusline behind
 #      while the marker still swore to the old digest — permanently reclassifying
 #      an untouched file as a user customization — and let a peer container read
@@ -109,6 +110,22 @@ STATUSLINE_MARKER="$AGENT_CONFIG_DIR/.statusline-command.sh.powbox-seeded"
 # than one of seed-skills.sh's Roubtec/agent-skills roots (see
 # docs/skills-refresh-and-provenance.md D8 on per-call-site source roots).
 STATUSLINE_SOURCE="Roubtec/powbox#docker/claude/agent-container/statusline-command.sh"
+# Serializes statusline_seed_step's whole read/decide/publish/mark transaction
+# across containers (task 002h): the file and its sidecar are two renames, so two
+# containers refreshing from different newer images could otherwise interleave
+# them and leave one's bytes under the other's `sha256=`, which reads as a user
+# customization for good. It lives ON the shared volume, named after
+# seed-claude-plugins.sh's .powbox-plugin-bootstrap.lock, so every container locks
+# the same inode.
+STATUSLINE_LOCK="$AGENT_CONFIG_DIR/.powbox-statusline.lock"
+# Seconds to wait for a peer that holds it. The transaction is a handful of
+# process spawns on a sub-kilobyte file, so an honest holder releases it in
+# milliseconds and 2s leaves two orders of magnitude of headroom — while this
+# wait sits on the SYNCHRONOUS startup path, so it is also the most a peer frozen
+# mid-transaction (`docker pause`, a stopped process) can add to this start.
+# Overridable so the suite need not sit out the default.
+STATUSLINE_LOCK_WAIT="${POWBOX_STATUSLINE_LOCK_WAIT:-2}"
+[[ "$STATUSLINE_LOCK_WAIT" =~ ^[0-9]+([.][0-9]+)?$ ]] || STATUSLINE_LOCK_WAIT=2
 
 # Prints the file's sha256, or nothing when it cannot be computed (unreadable
 # file, or an image without coreutils' sha256sum). Every call site is a bare
@@ -129,36 +146,108 @@ statusline_marker_value() {
 	sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n1 || true
 }
 
-# statusline_publish <src> <dst> — invariant A for a file copy: land <src>'s
-# bytes at <dst> or change nothing. Non-zero means <dst> was not touched.
-# BOUNDED, both deliberate: the rename REPLACES the destination inode, so mode
-# comes from <src> when the best-effort chmod below succeeds and stays mktemp's
-# 0600 when it does not, while ownership, ACLs and xattrs are the temp's rather
-# than the old file's preserved ones as `cp` would leave them — sound only
-# because this is a single-uid volume and nothing in the image sets ACLs,
-# xattrs or SELinux labels. And a kill between the mktemp and the rename leaves
-# an unreaped `statusline-command.sh.XXXXXX` sibling; only the failure paths
-# below clean up.
+# statusline_link <tmp> <dst> — install <tmp> at <dst> only while nothing is
+# there. link(2) fails with EEXIST rather than replacing, so "absent" and
+# "installed" are one step with no gap between them for a writer to fall into.
+# 0 = installed; 2 = <dst> exists and is kept; 1 = could not link at all. -T
+# keeps a directory (or a link to one) at <dst> from receiving the link inside
+# it; -P links a symlink at <tmp> itself, never its target.
+statusline_link() {
+	ln -PT "$1" "$2" 2>/dev/null && return 0
+	{ [ -e "$2" ] || [ -L "$2" ]; } && return 2
+	return 1
+}
+
+# statusline_restore <aside> <dst> — put a destination statusline_publish took
+# aside back, without clobbering whatever a writer has put at <dst> since. The
+# rename fallback is for a volume refusing hard links, and is no-clobber too:
+# `mv -n` asks for renameat2(RENAME_NOREPLACE), atomic where the filesystem has
+# it and coreutils' own check-then-rename where it does not. Whether it moved is
+# read back from <aside> rather than from its status, because the status of a
+# skip differs between coreutils releases. Whatever stays at <aside> is announced
+# on the spot, unthrottled, because it then holds bytes nothing else does and
+# this state arises once.
+statusline_restore() {
+	local rc=0
+	statusline_link "$1" "$2" || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		rm -f "$1" 2>/dev/null
+		return 0
+	fi
+	if [ "$rc" -eq 2 ]; then
+		echo "Note: $2 was rewritten while powbox was replacing it; the newer copy stays there and the one before it was saved as $1." >&2
+		return 0
+	fi
+	mv -nT "$1" "$2" 2>/dev/null || true
+	if [ -e "$1" ] || [ -L "$1" ]; then
+		echo "Note: could not put $2 back after taking it aside; it was saved as $1." >&2
+	fi
+	return 0
+}
+
+# statusline_publish <src> <dst> [<want>] — invariant A for a file copy: land
+# <src>'s bytes at <dst>, or leave <dst> holding whatever is there by the time
+# the publish acts. 0 = published; 1 = not written, <dst> as found; 2 = a writer
+# got to <dst> first and its copy was kept.
+#   Without <want> (a fresh seed), <dst> is only ever CREATED: statusline_link
+#   installs nothing over a file that appeared after the caller's existence test.
+#   With <want> (a refresh), <dst> is replaced only while it still holds the
+#   bytes the caller proved are powbox's. rename(2) has no compare-and-swap form,
+#   so this is task 002i's NARROWING option, not recovery: it shrinks the gap and
+#   cannot close it. It narrows further than a re-check before the rename would,
+#   by judging a copy already out of the path: the destination is TAKEN first —
+#   renamed aside, after which no write that replaces or recreates the path can
+#   reach the inode being judged — then digested, and either put back (it
+#   changed since the proof) or followed by a no-clobber link of the new copy (so
+#   a writer recreating the path after the take keeps its file). The aside name
+#   is how the copy is judged, not a backup: one that matched is powbox's own
+#   previous seed and is removed. Keeping it, which would be recovery, would
+#   leave a file on the volume after every refresh to cover only the residual
+#   stated in seed_statusline, and rotating it per refresh would risk replacing
+#   a copy that did hold someone's bytes. A copy stays aside only where it holds
+#   bytes nothing else does (see statusline_restore).
+# BOUNDED, both deliberate: a publish creates a NEW inode, so mode comes from
+# <src> when the best-effort chmod below succeeds and stays mktemp's 0600 when it
+# does not, while ownership, ACLs and xattrs are the temp's rather than the old
+# file's preserved ones as `cp` would leave them — sound only because this is a
+# single-uid volume and nothing in the image sets ACLs, xattrs or SELinux labels.
+# And a kill before the temp is linked leaves an unreaped
+# `statusline-command.sh.XXXXXX` sibling; only the failure paths clean up.
 statusline_publish() {
-	local src="$1" dst="$2" tmp rc=1
+	local src="$1" dst="$2" want="${3:-}" tmp aside="" rc=0
 	tmp="$(mktemp "$dst.XXXXXX" 2>/dev/null || true)"
 	[ -n "$tmp" ] || return 1
-	if cp "$src" "$tmp" 2>/dev/null; then
-		# mktemp creates 0600, so the source's mode has to be copied across or
-		# the publish would quietly drop the statusline's executable bit — a
-		# cosmetic loss only, since statusline-settings.json runs the file as
-		# `sh <path>`. Best-effort for exactly that reason: content is worth
-		# publishing even where chmod cannot follow.
-		chmod --reference="$src" "$tmp" 2>/dev/null || true
-		# -T: a destination that IS a directory must FAIL here rather than
-		# absorb the temp. Defense in depth for THIS caller — both branches of
-		# statusline_seed_step exclude a directory, and a symlink to one, before
-		# reaching the publish — but the contract above is the function's, not
-		# the step's. The symlink shape that DOES arrive is a link to a regular
-		# file, which the rename replaces rather than writing through.
-		mv -T "$tmp" "$dst" 2>/dev/null && rc=0
+	if ! cp "$src" "$tmp" 2>/dev/null; then
+		rm -f "$tmp" 2>/dev/null
+		return 1
 	fi
-	[ "$rc" -eq 0 ] || rm -f "$tmp" 2>/dev/null
+	# mktemp creates 0600, so the source's mode has to be copied across or the
+	# publish would quietly drop the statusline's executable bit — a cosmetic
+	# loss only, since statusline-settings.json runs the file as `sh <path>`.
+	# Best-effort for exactly that reason: content is worth publishing even where
+	# chmod cannot follow.
+	chmod --reference="$src" "$tmp" 2>/dev/null || true
+	if [ -n "$want" ]; then
+		aside="$(mktemp "$dst.powbox-replaced.XXXXXX" 2>/dev/null || true)"
+		if [ -z "$aside" ] || ! mv -T "$dst" "$aside" 2>/dev/null; then
+			rm -f "$tmp" ${aside:+"$aside"} 2>/dev/null
+			return 1
+		fi
+		if [ "$(statusline_digest "$aside")" != "$want" ]; then
+			rm -f "$tmp" 2>/dev/null
+			statusline_restore "$aside" "$dst"
+			return 2
+		fi
+	fi
+	statusline_link "$tmp" "$dst" || rc=$?
+	rm -f "$tmp" 2>/dev/null
+	if [ -n "$aside" ]; then
+		if [ "$rc" -eq 1 ]; then
+			statusline_restore "$aside" "$dst"
+		else
+			rm -f "$aside" 2>/dev/null
+		fi
+	fi
 	return "$rc"
 }
 
@@ -211,8 +300,10 @@ statusline_note_once() {
 	return 0
 }
 
+# seed_statusline [<want>] — publish the baked statusline and mark it. <want> is
+# the digest the caller proved the destination holds; empty for a fresh seed.
 seed_statusline() {
-	local digest commit body
+	local want="${1:-}" digest commit body rc=0
 	# A rename does NOT need write permission on the file it replaces, so the
 	# atomic publish would happily overwrite a statusline the user made
 	# read-only. That is a deliberate "leave this alone" signal the contract
@@ -221,8 +312,31 @@ seed_statusline() {
 	# holds and startup continues; one non-fatal line says so, because silence
 	# here is indistinguishable from a successful refresh — throttled per image,
 	# since this branch stays true on every later start.
-	if { [ -e "$STATUSLINE_DST" ] && [ ! -w "$STATUSLINE_DST" ]; } ||
-		! statusline_publish "$STATUSLINE_SRC" "$STATUSLINE_DST"; then
+	if [ -e "$STATUSLINE_DST" ] && [ ! -w "$STATUSLINE_DST" ]; then
+		rc=1
+	else
+		statusline_publish "$STATUSLINE_SRC" "$STATUSLINE_DST" "$want" || rc=$?
+	fi
+	# A destination that changes between the caller's decision and the publish
+	# (task 002i). The fresh seed's no-clobber link CLOSES that gap: a file that
+	# appears first is kept, whoever wrote it. The refresh's take-then-verify
+	# NARROWS it without closing it, because a writer can change the file through
+	# a descriptor it opened before the take: its bytes then land in the inode
+	# held aside, and are lost — silently, the marker certifying the new copy —
+	# if they arrive after that inode is digested and before it is removed. A
+	# writer that replaces or recreates the path is caught on either side of the
+	# take. Taking also leaves the path briefly ABSENT, so a statusline render in
+	# that window shows nothing once, and a kill there leaves the old copy under
+	# `statusline-command.sh.powbox-replaced.XXXXXX` and no file at the path, which
+	# the next start then seeds afresh: unannounced, but recoverable. Both forms
+	# need hard links, which every local Docker/Podman volume provides; on a
+	# volume refusing them every publish reports "could not write" and a taken
+	# copy goes back by a no-clobber rename (see statusline_restore).
+	if [ "$rc" -eq 2 ]; then
+		statusline_note_once "Note: $STATUSLINE_DST was written by something else while powbox was updating it, so that copy was kept."
+		return 0
+	fi
+	if [ "$rc" -ne 0 ]; then
 		statusline_note_once "Note: could not write $STATUSLINE_DST; left as found."
 		return 0
 	fi
@@ -253,17 +367,40 @@ seed_statusline() {
 	# FIRST would make that window leave the honest unmarked state, but would
 	# also unmark the file on every ORDINARY publish failure (read-only file,
 	# ENOSPC), losing the refresh path and the throttle for good. The order stays.
-	# The same misclassification is reachable WITHOUT a crash, between CONTAINERS:
-	# each publish is atomic on its own, but the file and the marker are two
-	# renames, so peers starting from different newer images can interleave them
-	# and leave one peer's bytes under the other's marker. Deliberately not
-	# serialized: an flock like the DETACHED plugin bootstrap's (run_locked in
-	# seed-claude-plugins.sh, which can wait patiently) would sit on the
-	# SYNCHRONOUS startup path here, and would still not bind a peer running an
-	# older hook. Same self-announcing, delete-to-recover outcome as above.
+	# The same misclassification between CONTAINERS — peers from different newer
+	# images interleaving the two renames — is what STATUSLINE_LOCK serializes,
+	# and it binds only publishers that hold it. It remains reachable against a
+	# peer running a pre-lock hook (the rollout window: the rebuild that ships
+	# the lock races images that take none), and on a start whose lock was
+	# unavailable, which proceeds unlocked by design (see statusline_lock). Same
+	# self-announcing, delete-to-recover outcome as above.
 	if ! statusline_write_marker "$body"; then
 		rm -f "$STATUSLINE_MARKER" 2>/dev/null
 	fi
+}
+
+# statusline_lock — take STATUSLINE_LOCK on fd 9 for the rest of the step, whose
+# subshell (invariant B) releases it on exit, whatever ends it. Non-zero ONLY when
+# a peer still holds it after STATUSLINE_LOCK_WAIT, and the step then changes
+# nothing this start: a peer is demonstrably mid-transaction, which is exactly
+# when proceeding would race it, and the next start re-decides from whatever the
+# holder left. A lock that is merely UNAVAILABLE — no flock binary, a lockfile
+# that cannot be opened, a filesystem refusing flock(2) — proceeds unlocked
+# instead, exactly as before the lock existed: no peer is known to be present,
+# and skipping there would not defer the statusline by one start but disable it
+# for good on that image or volume.
+statusline_lock() {
+	local rc=0
+	command -v flock >/dev/null 2>&1 || return 0
+	{ exec 9>>"$STATUSLINE_LOCK"; } 2>/dev/null || return 0
+	# -E gives the timeout its own status, so flock failing outright (ENOLCK, an
+	# unknown option) reads as "unavailable" rather than as "held".
+	flock -E 75 -w "$STATUSLINE_LOCK_WAIT" 9 2>/dev/null || rc=$?
+	[ "$rc" -ne 0 ] || return 0
+	exec 9>&-
+	[ "$rc" -eq 75 ] || return 0
+	echo "Note: another container held $STATUSLINE_LOCK for over ${STATUSLINE_LOCK_WAIT}s, so $STATUSLINE_DST was left as found this start." >&2
+	return 1
 }
 
 # statusline_seed_step — the entire statusline decision. See invariant B: this
@@ -272,6 +409,7 @@ seed_statusline() {
 statusline_seed_step() {
 	local epoch want have
 	[ -f "$STATUSLINE_SRC" ] || return 0
+	statusline_lock || return 0
 	if [ ! -e "$STATUSLINE_DST" ] && [ ! -L "$STATUSLINE_DST" ]; then
 		seed_statusline
 		return 0
@@ -297,21 +435,12 @@ statusline_seed_step() {
 		# established, and offer a deletion that could destroy an untouched file.
 		return 0
 	fi
-	# BOUNDED, and the sharpest residual in this block: the proof above and the
-	# rename that acts on it are two steps, so a writer that changes the file in
-	# between has its bytes replaced, and seed_statusline then records the SOURCE
-	# digest — the marker certifies the overwrite as powbox's own, so nothing is
-	# said and nothing is recoverable. Every other residual here is cosmetic and
-	# self-announcing; this one destroys the user's work. Task 002h does not close
-	# it: that lock binds powbox's publishers, and the writer here is an arbitrary
-	# one (an editor in a peer container on this SHARED volume) that takes no lock.
-	# Left standing rather than half-guarded because rename(2) has no conditional
-	# form, so a re-check narrows the gap while reading as though it closed it;
-	# task 002i settles which of narrowing, recovery or acceptance this should be.
-	# The same gap sits between the fresh-seed branch's existence test above and
-	# its publish, where `ln`'s EEXIST could close it outright.
+	# The publish re-verifies the copy it takes rather than trusting this digest
+	# (see statusline_publish): a writer can change the file after it, and an
+	# editor in a peer container on this SHARED volume takes no lock, so
+	# STATUSLINE_LOCK cannot keep it out.
 	if [ "$have" = "$want" ]; then
-		seed_statusline
+		seed_statusline "$want"
 		return 0
 	fi
 	# The user made it theirs. Say so once per image, not once per start; the

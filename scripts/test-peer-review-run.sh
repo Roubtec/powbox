@@ -4047,7 +4047,7 @@ CODEXFAKE
 }
 # The attempt directory that is NOT the given one (two-attempt cases only).
 other_attempt_dir() { # <artifact-root> <known attempt dir>
-	find "$1" -type d -name 'peer-review-*' ! -path "$2" | head -n 1
+	find "$1" -type d -name 'peer-review-*' ! -path "$2" -print -quit
 }
 REVIEW_NO_VERDICT="$(printf '1. a.py:3 - major - the loop never terminates\nThat one needs fixing before merge.')"
 

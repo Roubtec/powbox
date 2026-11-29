@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unit tests for docker/shared/entrypoint-claude-hook.sh, in five groups:
+# Unit tests for docker/shared/entrypoint-claude-hook.sh, in six groups:
 #
 #   1. the build-skew shim (tests 1-5),
 #   2. the statusline seed's digest-marker gating (tests 6-15, task 002e),
@@ -9,7 +9,10 @@
 #   4. the two SYMLINK shapes at the destination (tests 29-30), each decided by a
 #      guard no other case reaches, and
 #   5. the cross-container LOCK around that seed's transaction (tests 31-33, task
-#      002h): each fallback shape, asserted against the outcome it documents.
+#      002h): each fallback shape, asserted against the outcome it documents, and
+#   6. a destination that CHANGES between the decision and the publish (tests
+#      34-37, task 002i), with the writer injected deterministically inside the
+#      gap by a stub for a command that runs there.
 #
 # Test numbers are assertion numbers: every numbered block makes exactly one
 # ok/no/sk call, so passed+failed+skipped in the summary line equals the highest
@@ -567,8 +570,14 @@ sl_bin_without_sha256() {
 # hook runs cp and grep for more than the statusline, and a blanket break would
 # make the independence assertions pass (or fail) for the wrong reason.
 sl_bin_with_stub() {
+	sl_bin_mirror "$1" || return 1
+	sl_add_stub "$@"
+}
+
+# sl_add_stub <dir> <tool> <body> — shadow one more tool in a mirror that
+# sl_bin_with_stub already built, for a case that needs two stubs at once.
+sl_add_stub() {
 	local dir="$1" tool="$2" body="$3" real
-	sl_bin_mirror "$dir" || return 1
 	real="$(command -v "$tool")" || return 1
 	rm -f "$dir/$tool"
 	{
@@ -998,10 +1007,12 @@ fi
 # The `[ ! -L ]` conjunct is the SOLE guard keeping this out of the fresh-seed
 # branch: `-e` is false for a dangling link, so a `[ ! -f ]`- or `[ ! -e ]`-only
 # test publishes over it. Both the link and its target are asserted, because the
-# two ways in differ — the atomic publish's rename DESTROYS the link, while the
-# `cp` this grew out of followed it and CREATED the target the user pointed at.
-# The target's parent therefore exists, or that second assertion would be holding
-# on this setup rather than on the hook.
+# ways in differ — a rename-based publish DESTROYED the link, while the `cp` this
+# grew out of followed it and CREATED the target the user pointed at. The target's
+# parent therefore exists, or that second assertion would be holding on this setup
+# rather than on the hook. The no-clobber link the publish now uses refuses the
+# path too, but reports a writer that never existed: the silence assertion is
+# what still catches a missing guard.
 CFG="$(sl_new_cfg)"
 DST="$CFG/statusline-command.sh"
 MK="$CFG/.statusline-command.sh.powbox-seeded"
@@ -1025,7 +1036,7 @@ fi
 # --- Test 30: a symlink to a MARKED, matching file -> REPLACED by a real file ---
 # The README promises exactly this to anyone keeping the path as a link into a
 # dotfiles checkout: `-f` resolves the link, so the refresh is decided against the
-# TARGET's digest, and the rename then replaces the LINK — the target keeps its old
+# TARGET's digest, and the publish then replaces the LINK — the target keeps its old
 # contents rather than being written through. Nothing else in the suite reaches the
 # publish with a symlink at the destination.
 CFG="$(sl_new_cfg)"
@@ -1161,6 +1172,148 @@ else
 		ok "lock held past the wait: skipped with a note, file and marker as found, next start refreshes"
 	else
 		no "lock held past the wait: skipped with a note, file and marker as found, next start refreshes (rc=$RC/$RC2, ${SL_ELAPSED}s, statusline=$SL_DST_HELD, stderr=$SL_NOTE)"
+	fi
+fi
+
+# ================================================================================
+# Statusline seeding, a destination that CHANGES under the publish (task 002i).
+# The gap cannot be hit by racing a writer, so each case injects one through a
+# stub for a command that runs inside it: `chmod --reference` runs after the
+# decision and before the destination is touched, and the digest of the copy
+# taken aside runs after the take and before the new copy is linked in. The
+# refresh must never discard what such a writer left, and the fresh seed must
+# never replace a file that appeared after its existence test.
+# ================================================================================
+
+# Writes "edit-1" IN PLACE into the destination while the staged copy's mode is
+# being set — a writer landing after the hook's proof and before its take.
+SL_GAP_CHMOD_STUB="$(
+	cat <<'STUB'
+case "$1" in
+--reference=*)
+	case "$2" in
+	*/statusline-command.sh.*) printf 'edit-1\n' >"${2%.*}" ;;
+	esac
+	;;
+esac
+exec "$REAL" "$@"
+STUB
+)"
+# RECREATES the destination as "edit-2" while the taken copy is being digested —
+# a writer saving to the path after the take left it empty.
+SL_GAP_SHA_STUB="$(
+	cat <<'STUB'
+case "$1" in
+*/statusline-command.sh.powbox-replaced.*) printf 'edit-2\n' >"${1%.powbox-replaced.*}" ;;
+esac
+exec "$REAL" "$@"
+STUB
+)"
+SL_GAP_PRE_BIN="$WORK_ROOT/bin-gap-pre"
+SL_GAP_POST_BIN="$WORK_ROOT/bin-gap-post"
+SL_GAP_BOTH_BIN="$WORK_ROOT/bin-gap-both"
+SL_GAP_OK=yes
+sl_bin_with_stub "$SL_GAP_PRE_BIN" chmod "$SL_GAP_CHMOD_STUB" || SL_GAP_OK=no
+sl_bin_with_stub "$SL_GAP_POST_BIN" sha256sum "$SL_GAP_SHA_STUB" || SL_GAP_OK=no
+{ sl_bin_with_stub "$SL_GAP_BOTH_BIN" chmod "$SL_GAP_CHMOD_STUB" &&
+	sl_add_stub "$SL_GAP_BOTH_BIN" sha256sum "$SL_GAP_SHA_STUB"; } || SL_GAP_OK=no
+
+# sl_no_leftovers <cfg> — no staged temp and no copy taken aside survived.
+sl_no_leftovers() {
+	[ -z "$(find "$1" -maxdepth 1 -name 'statusline-command.sh.*' -print -quit 2>/dev/null)" ]
+}
+
+# --- Test 34: refresh, file edited AFTER the proof -> the edit is kept ---------
+# Pre-fix the rename replaced the edited file and the marker then certified the
+# overwrite: silent, unrecoverable. The take hands the hook the edited inode, its
+# digest no longer matches, and it goes back where it was.
+if [ "$SL_GAP_OK" != yes ]; then
+	sk "refresh, edited after the proof: edit kept, marker untouched (no usable stub PATH here)"
+else
+	sl_lock_case_setup
+	MK_BEFORE="$(cat "$MK")"
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR" "$SL_GAP_PRE_BIN")"
+	if [ "$RC" = 0 ] &&
+		[ "$(cat "$DST" 2>/dev/null)" = "edit-1" ] &&
+		[ "$(grep -v '^notified_epoch=' "$MK")" = "$MK_BEFORE" ] &&
+		grep -q 'written by something else' "$CFG.stderr" &&
+		sl_no_leftovers "$CFG" &&
+		sl_independent "$CFG" v2; then
+		ok "refresh, edited after the proof: edit put back, marker keeps the old proof, noted, others still refresh"
+	else
+		no "refresh, edited after the proof: edit put back, marker keeps the old proof, noted, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), stderr=$(cat "$CFG.stderr" 2>/dev/null))"
+	fi
+fi
+
+# --- Test 35: refresh, path RECREATED after the take -> the new file is kept ---
+# The taken copy is powbox's own, so the hook goes on to install — and the
+# no-clobber link finds the writer's file there and leaves it. The taken copy
+# held nothing anyone wrote, so it is dropped.
+if [ "$SL_GAP_OK" != yes ]; then
+	sk "refresh, recreated after the take: writer's file kept (no usable stub PATH here)"
+else
+	sl_lock_case_setup
+	MK_BEFORE="$(cat "$MK")"
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR" "$SL_GAP_POST_BIN")"
+	if [ "$RC" = 0 ] &&
+		[ "$(cat "$DST" 2>/dev/null)" = "edit-2" ] &&
+		[ "$(grep -v '^notified_epoch=' "$MK")" = "$MK_BEFORE" ] &&
+		grep -q 'written by something else' "$CFG.stderr" &&
+		sl_no_leftovers "$CFG" &&
+		sl_independent "$CFG" v2; then
+		ok "refresh, recreated after the take: writer's file kept, marker keeps the old proof, noted, others still refresh"
+	else
+		no "refresh, recreated after the take: writer's file kept, marker keeps the old proof, noted, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), stderr=$(cat "$CFG.stderr" 2>/dev/null))"
+	fi
+fi
+
+# --- Test 36: refresh, edited AND recreated -> newer kept, earlier saved -------
+# The one path that leaves a copy aside: the taken copy is the user's edit, and
+# putting it back finds a newer file at the path. Neither may be discarded, so the
+# newer stays and the earlier is kept beside it — and the hook says where.
+if [ "$SL_GAP_OK" != yes ]; then
+	sk "refresh, edited then recreated: both copies kept, aside announced (no usable stub PATH here)"
+else
+	sl_lock_case_setup
+	MK_BEFORE="$(cat "$MK")"
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR" "$SL_GAP_BOTH_BIN")"
+	SL_ASIDE="$(find "$CFG" -maxdepth 1 -name 'statusline-command.sh.powbox-replaced.*' -print 2>/dev/null)"
+	if [ "$RC" = 0 ] &&
+		[ "$(cat "$DST" 2>/dev/null)" = "edit-2" ] &&
+		[ -n "$SL_ASIDE" ] && [ "$(printf '%s\n' "$SL_ASIDE" | wc -l)" -eq 1 ] &&
+		[ "$(cat "$SL_ASIDE" 2>/dev/null)" = "edit-1" ] &&
+		grep -qF "saved as $SL_ASIDE" "$CFG.stderr" &&
+		[ "$(grep -v '^notified_epoch=' "$MK")" = "$MK_BEFORE" ] &&
+		[ -z "$(find "$CFG" -maxdepth 1 -name 'statusline-command.sh.*' ! -name 'statusline-command.sh.powbox-replaced.*' -print -quit 2>/dev/null)" ] &&
+		sl_independent "$CFG" v2; then
+		ok "refresh, edited then recreated: newer kept, earlier saved aside and announced, others still refresh"
+	else
+		no "refresh, edited then recreated: newer kept, earlier saved aside and announced, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), aside=$SL_ASIDE, stderr=$(cat "$CFG.stderr" 2>/dev/null))"
+	fi
+fi
+
+# --- Test 37: fresh seed, file CREATED after the existence test -> kept --------
+# The `[ ! -e ] && [ ! -L ]` test and the publish are two steps too, and pre-fix
+# the rename replaced a file created between them. The no-clobber link cannot:
+# whoever got there first keeps the path, and no marker is written for bytes
+# powbox did not place.
+if [ "$SL_GAP_OK" != yes ]; then
+	sk "fresh seed, created after the existence test: writer's file kept, unmarked (no usable stub PATH here)"
+else
+	CFG="$(sl_new_cfg)"
+	DST="$CFG/statusline-command.sh"
+	MK="$CFG/.statusline-command.sh.powbox-seeded"
+	sl_seed_full "$SL_SEED_ERR" 100 'v1' v1
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR" "$SL_GAP_PRE_BIN")"
+	if [ "$RC" = 0 ] &&
+		[ "$(cat "$DST" 2>/dev/null)" = "edit-1" ] &&
+		[ ! -e "$MK" ] &&
+		grep -q 'written by something else' "$CFG.stderr" &&
+		sl_no_leftovers "$CFG" &&
+		sl_independent "$CFG" v1; then
+		ok "fresh seed, created after the existence test: writer's file kept, unmarked, noted, others still refresh"
+	else
+		no "fresh seed, created after the existence test: writer's file kept, unmarked, noted, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), marker=$([ -e "$MK" ] && echo present || echo absent))"
 	fi
 fi
 

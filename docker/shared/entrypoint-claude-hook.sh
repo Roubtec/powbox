@@ -193,12 +193,19 @@ statusline_restore() {
 #   installs nothing over a file that appeared after the caller's existence test.
 #   With <want> (a refresh), <dst> is replaced only while it still holds the
 #   bytes the caller proved are powbox's. rename(2) has no compare-and-swap form,
-#   so this is task 002i's RECOVERY option rather than a conditional replace:
-#   the destination is TAKEN first — renamed aside, after which no write that
-#   replaces or recreates the path can reach the inode being judged — then
-#   digested, and either put back (it changed since the proof) or followed by a
-#   no-clobber link of the new copy (so a writer recreating the path after the
-#   take keeps its file). The residual this leaves is stated in seed_statusline.
+#   so this is task 002i's NARROWING option, not recovery: it shrinks the gap and
+#   cannot close it. It narrows further than a re-check before the rename would,
+#   by judging a copy already out of the path: the destination is TAKEN first —
+#   renamed aside, after which no write that replaces or recreates the path can
+#   reach the inode being judged — then digested, and either put back (it
+#   changed since the proof) or followed by a no-clobber link of the new copy (so
+#   a writer recreating the path after the take keeps its file). The aside name
+#   is how the copy is judged, not a backup: one that matched is powbox's own
+#   previous seed and is removed. Keeping it, which would be recovery, would
+#   leave a file on the volume after every refresh to cover only the residual
+#   stated in seed_statusline, and rotating it per refresh would risk replacing
+#   a copy that did hold someone's bytes. A copy stays aside only where it holds
+#   bytes nothing else does (see statusline_restore).
 # BOUNDED, both deliberate: a publish creates a NEW inode, so mode comes from
 # <src> when the best-effort chmod below succeeds and stays mktemp's 0600 when it
 # does not, while ownership, ACLs and xattrs are the temp's rather than the old

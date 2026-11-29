@@ -8,8 +8,8 @@ Task 088's remedy messages were written before task 089 gave `pg-dev-up` a safe 
 
 ## Scope
 
-- **Remedy messages name the helper's own commands.** `ram_full_hint` asks the reader to stop and delete clusters "under" the RAM base. `refuse_durability_mismatch` says to delete `$PGDATA`. Both should point at `pg-dev-up list` to find clusters and at `destroy` to remove one, keeping the other remedies they already list. When the cluster is at an explicit `PGDATA`, which `destroy` does not remove, the mismatch message still has to say how to clear it.
-- **The RAM leftover test checks running state.** The scoped suite's RAM-backed `list` case (the `REPO_R` worktree) does not check whether the disk and RAM rows are running or stopped. An earlier, unpublished version of the 089 fix did.
+- **Remedy messages name the helper's own commands.** `ram_full_hint` asks the reader to stop and delete clusters "under" the RAM base. `refuse_durability_mismatch` says to delete `$PGDATA`. Both should point at `pg-dev-up list` to find clusters and at `destroy` to remove one, keeping the other remedies they already list. Name the `destroy` form that fits the cluster in question: the scoped one for a scope's cluster, and `PGDATA=<dir> pg-dev-up destroy` for a cluster at an explicit `PGDATA` that pg-dev-up created.
+- **The RAM leftover test checks running state.** The scoped suite's RAM-backed `list` case (the `REPO_R` worktree) does not check whether the disk and RAM rows are running or stopped.
 - **One note per cluster from `wt-remove`.** `report_pg_clusters` can print two notes with the same cluster key for one worktree, one for the recorded cluster and one for its RAM leftover. Both are accurate. Print one note per key that says everything, or explain why two are needed.
 - **Plainer wording in `local-postgresql.md`.** "(for `up`, the cluster's own scope)" should say plainly that `up` refuses and that `pg-dev-up list` shows the scope to use.
 - Out of scope: the git mode of `pg-dev-up`. It is committed as `100644` on purpose, like the other extensionless helpers, and the known-limitations document records that decision.

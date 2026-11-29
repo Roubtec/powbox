@@ -23,7 +23,8 @@ set -uo pipefail
 #       NEVER a pass — a pass token in an error/non-result envelope is rejected
 #   (7) forfeited — exit 0 with empty / no-verdict output (never a false pass);
 #       a complete message without a verdict keeps its prose in proseFile while
-#       reviewFile stays null, and an empty or malformed one keeps none
+#       reviewFile stays null, and an empty or malformed one keeps none (the
+#       restate request that verdict-less message triggers is section 20)
 #   (8) retry policy is a TRANSIENT ALLOWLIST — a POSITIVELY transient failure
 #       (network/5xx/timeout) is retried ONCE with a NEW attempt dir and recovers;
 #       two transient failures → failed (retry exhausted); a deterministic
@@ -139,6 +140,11 @@ set -uo pipefail
 #       a transient retry, the reap gate stops a larger budget as it stops the
 #       default, and a value outside 1 to 5 is a usage error that creates
 #       nothing
+#  (20) the verdict restate request — a verdict-less review asks the same peer
+#       once to restate its verdict, which counts only from a VERDICT line in
+#       the reply itself, keeps the review as the attempt of record, never
+#       retries, stays inside the budget and the reap gate — and the retry of an
+#       empty final message after streamed (Codex) progress
 #
 # Runs directly against the repo copy of the helper; the smoke test overrides
 # PEER_REVIEW_RUN with the baked /usr/local/bin/peer-review-run to exercise the
@@ -625,7 +631,10 @@ assert_eq "7b: proseFile is <artifactDir>/review.txt" "$(jqf "$RUN_RESULT" .pros
 printf 'I looked at it and it seems okay to me.' >"$d/expected"
 assert_same_bytes "7b: proseFile holds the decoded claude prose" "$d/expected" "$(jqf "$RUN_RESULT" .proseFile)"
 assert_contains "7b: the reason points at the kept prose" "$(jqf "$RUN_RESULT" .reason)" "kept in proseFile"
-assert_eq "7b: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+# The one further launch is the verdict restate request (section 20); this fake
+# answers it with the same verdict-less text, so nothing is recovered.
+assert_eq "7b: one review plus one restate request" "$(jqf "$RUN_RESULT" .attempts)" 2
+assert_eq "7b: no verdict was restated" "$(jqf "$RUN_RESULT" .verdictRestated)" false
 
 # ============================================================================
 # (8) retry — transient failure retried once (new dir); recover; exhaust → failed
@@ -3986,6 +3995,284 @@ for bad in 0 6 -1 1.5 two ""; do
 	assert_eq "19l: --attempts '$bad' creates nothing under the artifact root" "$(find "$d/artifacts" -mindepth 1 | wc -l | tr -d ' ')" 0
 	assert_absent "19l: --attempts '$bad' launches no provider" "$d/calls"
 done
+
+# --- (20) verdict restate request and the empty-reply retry --------------------
+#   20a  a verdict-less claude review → ONE restate request → a recovered issues
+#        verdict; the review stays the attempt of record, the reply is restateFile
+#   20b  codex recovers a pass the same way; the restate runs under
+#        min(--timeout, 120s) and on the same strength as the review
+#   20c  NEVER a pass by inference: a reply with approving prose but no VERDICT
+#        line recovers nothing, and `VERDICT: NONE` recovers nothing
+#   20d  a restate attempt that times out or fails is never retried, even with
+#        budget left, and the review's forfeit stands
+#   20e  no restate beyond the budget: not at --attempts 1, not after a retry
+#        spent the last attempt
+#   20f  the reap gate suppresses the restate request like every other route
+#   20g  muse restates through its prompt file
+#   20h  codex streamed progress, then an empty final message → retried; the
+#        retry's review is the outcome
+#   20i  ...exhausted, it stays forfeited (never failed); at --attempts 1 it is
+#        not retried; and the reap gate suppresses it
+#   20j  an empty reply WITHOUT streamed progress is not retried (codex with
+#        nothing streamed, and buffered claude)
+#   20k  the routes compose: an empty-reply retry, then a verdict-less review,
+#        then a restate, inside a three-attempt budget
+# make_restate_claude: the claude fake answers the review prompt with $REVIEW_BODY
+# and the restate request (recognized by its marker line) with $RESTATE_BODY,
+# keeping each launch's stdin and argv by launch number.
+make_restate_claude() { # <case-dir> <review body> <restate body>
+	cat >"$1/bin/claude" <<CLAUDEFAKE
+#!/usr/bin/env bash
+if [ "\$1" = --help ]; then echo "options: --model <model>  --effort <level>"; exit 0; fi
+n=\$(cat "$1/calls" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$1/calls"
+printf '%s\n' "\$@" >"$1/argv.\$n"
+cat >"$1/stdin.\$n"
+if grep -qx 'BEGIN REVIEW' "$1/stdin.\$n"; then body=$(printf '%q' "$3"); else body=$(printf '%q' "$2"); fi
+jq -n --arg r "\$body" '{type:"result",is_error:false,result:\$r}'
+CLAUDEFAKE
+	chmod +x "$1/bin/claude"
+}
+# make_stdin_codex: make_counting_codex, but keeping each launch's stdin and argv.
+make_stdin_codex() { # <case-dir> <body; $n is this launch's number, $last the result file>
+	cat >"$1/bin/codex" <<CODEXFAKE
+#!/usr/bin/env bash
+if [ "\$1" = exec ] && [ "\$2" = --help ]; then echo "--json"; exit 0; fi
+n=\$(cat "$1/calls" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$1/calls"
+printf '%s\n' "\$@" >"$1/argv.\$n"
+last=""; while [ \$# -gt 0 ]; do case "\$1" in --output-last-message) last="\$2"; shift 2;; *) shift;; esac; done
+cat >"$1/stdin.\$n"
+$2
+CODEXFAKE
+	chmod +x "$1/bin/codex"
+}
+# The attempt directory that is NOT the given one (two-attempt cases only).
+other_attempt_dir() { # <artifact-root> <known attempt dir>
+	find "$1" -type d -name 'peer-review-*' ! -path "$2" | head -n 1
+}
+REVIEW_NO_VERDICT="$(printf '1. a.py:3 - major - the loop never terminates\nThat one needs fixing before merge.')"
+
+d="$(new_case)"
+make_restate_claude "$d" "$REVIEW_NO_VERDICT" "VERDICT: ISSUES"
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" claude)
+assert_eq "20a: helper exit 0" "$RUN_RC" 0
+assert_eq "20a: the restated verdict is the outcome" "$(jqf "$RUN_RESULT" .outcome)" issues
+assert_eq "20a: verdict issues" "$(jqf "$RUN_RESULT" .verdict)" issues
+assert_eq "20a: verdictRestated true" "$(jqf "$RUN_RESULT" .verdictRestated)" true
+assert_eq "20a: the review plus the restate request" "$(jqf "$RUN_RESULT" .attempts)" 2
+assert_eq "20a: the provider was launched twice" "$(cat "$d/calls")" 2
+assert_eq "20a: retried true (a further launch, as for a fallback)" "$(jqf "$RUN_RESULT" .retried)" true
+assert_eq "20a: exitStatus is the review's" "$(jqf "$RUN_RESULT" .exitStatus)" 0
+ad="$(jqf "$RUN_RESULT" .artifactDir)"
+assert_eq "20a: reviewFile is the REVIEW's review.txt" "$(jqf "$RUN_RESULT" .reviewFile)" "$ad/review.txt"
+assert_eq "20a: proseFile equals reviewFile" "$(jqf "$RUN_RESULT" .proseFile)" "$ad/review.txt"
+printf '%s' "$REVIEW_NO_VERDICT" >"$d/expected"
+assert_same_bytes "20a: the review of record is the original prose" "$d/expected" "$ad/review.txt"
+assert_eq "20a: artifactDir is the review attempt" "$(jq -r .purpose "$ad/meta.json")" review
+rd="$(other_attempt_dir "$d/artifacts" "$ad")"
+assert_eq "20a: restateFile is the reply in the restate attempt's own dir" "$(jqf "$RUN_RESULT" .restateFile)" "$rd/review.txt"
+assert_eq "20a: restateFile holds the reply" "$(cat "$rd/review.txt")" "VERDICT: ISSUES"
+assert_eq "20a: the restate attempt is recorded as one" "$(jq -r .purpose "$rd/meta.json")" restate
+assert_eq "20a: the restate ran under min(--timeout, 120s)" "$(jq -r .timeoutSeconds "$rd/meta.json")" 10
+# The request is literal: the original prompt is NOT resent; the review text is.
+assert_not_contains "20a: the restate request does not resend the review prompt" "$(cat "$d/stdin.2")" "Please review the diff"
+assert_contains "20a: the restate request carries the review text" "$(cat "$d/stdin.2")" "$REVIEW_NO_VERDICT"
+assert_contains "20a: the restate request asks for the verdict line" "$(cat "$d/stdin.2")" "Reply with exactly one line"
+assert_contains "20a: the restate request offers no-verdict as an answer" "$(cat "$d/stdin.2")" "VERDICT: NONE"
+assert_eq "20a: the restate request's private copy is what was sent" "$(cat "$rd/prompt.txt")" "$(cat "$d/stdin.2")"
+assert_eq "20a: the review prompt reached the review attempt unchanged" "$(cat "$d/stdin.1")" "$(cat "$d/prompt.txt")"
+assert_eq "20a: the restate runs with the review's exact argv" "$(cat "$d/argv.2")" "$(cat "$d/argv.1")"
+assert_contains "20a: reason says the verdict was restated" "$(jqf "$RUN_RESULT" .reason)" "asked once to restate its verdict, it replied with an explicit issues verdict"
+assert_contains "20a: reason says nothing was inferred" "$(jqf "$RUN_RESULT" .reason)" "no verdict was inferred"
+assert_contains "20a: stderr announces the restate request" "$RUN_ERR" "asking the peer once to restate its verdict"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_stdin_codex "$d" 'if [ "$n" = 1 ]; then printf "Reviewed a.py; nothing to change.\n" >"$last"; else printf "VERDICT: PASS\n" >"$last"; fi; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex 200) --model gpt-x --effort medium
+assert_eq "20b: codex recovers a pass" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_eq "20b: verdict pass" "$(jqf "$RUN_RESULT" .verdict)" pass
+assert_eq "20b: verdictRestated true" "$(jqf "$RUN_RESULT" .verdictRestated)" true
+ad="$(jqf "$RUN_RESULT" .artifactDir)"
+rd="$(other_attempt_dir "$d/artifacts" "$ad")"
+assert_eq "20b: the review keeps its own deadline" "$(jq -r .timeoutSeconds "$ad/meta.json")" 200
+assert_eq "20b: the restate is capped at 120s" "$(jq -r .timeoutSeconds "$rd/meta.json")" 120
+assert_eq "20b: reviewFile holds the review, not the reply" "$(cat "$(jqf "$RUN_RESULT" .reviewFile)")" "Reviewed a.py; nothing to change."
+assert_contains "20b: the restate keeps the model" " $(tr '\n' ' ' <"$d/argv.2")" " -m gpt-x "
+assert_contains "20b: the restate keeps the effort" " $(tr '\n' ' ' <"$d/argv.2")" "model_reasoning_effort=medium"
+assert_contains "20b: the restate keeps the read-only sandbox" " $(tr '\n' ' ' <"$d/argv.2")" " --sandbox read-only "
+
+for reply in "Approved overall; this looks good to me." "VERDICT: NONE" "PASS"; do
+	d="$(new_case)"
+	make_restate_claude "$d" "$REVIEW_NO_VERDICT" "$reply"
+	# shellcheck disable=SC2046
+	run "$d" $(std_args "$d" claude)
+	assert_eq "20c: reply '$reply' recovers nothing" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+	assert_eq "20c: reply '$reply' leaves verdict none" "$(jqf "$RUN_RESULT" .verdict)" none
+	assert_eq "20c: reply '$reply' verdictRestated false" "$(jqf "$RUN_RESULT" .verdictRestated)" false
+	assert_eq "20c: reply '$reply' leaves reviewFile null" "$(jqf "$RUN_RESULT" .reviewFile)" null
+	ad="$(jqf "$RUN_RESULT" .artifactDir)"
+	assert_eq "20c: reply '$reply' keeps the review in proseFile" "$(jqf "$RUN_RESULT" .proseFile)" "$ad/review.txt"
+	assert_eq "20c: reply '$reply' is kept in restateFile" "$(cat "$(jqf "$RUN_RESULT" .restateFile)")" "$reply"
+	assert_eq "20c: reply '$reply' after one restate request" "$(jqf "$RUN_RESULT" .attempts)" 2
+	assert_contains "20c: reply '$reply' reason keeps the review's" "$(jqf "$RUN_RESULT" .reason)" "kept in proseFile"
+	assert_contains "20c: reply '$reply' reason says why" "$(jqf "$RUN_RESULT" .reason)" "its reply carried no recognizable VERDICT token either"
+done
+
+# A peer that only echoes the restate request back recovers nothing either: the
+# request names its VERDICT tokens mid-sentence, so the echo carries no verdict.
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_stdin_codex "$d" 'if [ "$n" = 1 ]; then printf "Looked at it.\n" >"$last"; else cat "'"$d"'/stdin.$n" >"$last"; fi; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+assert_eq "20c: an echoed restate request recovers nothing" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20c: an echoed restate request leaves verdict none" "$(jqf "$RUN_RESULT" .verdict)" none
+assert_contains "20c: the echo is what restateFile holds" "$(cat "$(jqf "$RUN_RESULT" .restateFile)")" "BEGIN REVIEW"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" 'if [ "$n" = 1 ]; then printf "Looked at it.\n" >"$last"; exit 0; fi; sleep 60'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex 2) --attempts 3
+assert_eq "20d: a timed-out restate leaves the forfeit" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20d: and is never retried" "$(jqf "$RUN_RESULT" .attempts)" 2
+assert_eq "20d: the provider was launched twice" "$(cat "$d/calls")" 2
+assert_eq "20d: exitStatus is the review's, not the killed restate's" "$(jqf "$RUN_RESULT" .exitStatus)" 0
+assert_eq "20d: no reply, so no restateFile" "$(jqf "$RUN_RESULT" .restateFile)" null
+assert_eq "20d: the review is still in proseFile" "$(cat "$(jqf "$RUN_RESULT" .proseFile)")" "Looked at it."
+assert_contains "20d: reason says the restate timed out" "$(jqf "$RUN_RESULT" .reason)" "the restate attempt ended timeout: provider exceeded the 2s timeout"
+assert_not_contains "20d: stderr announces no retry" "$RUN_ERR" "retrying"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" 'if [ "$n" = 1 ]; then printf "Looked at it.\n" >"$last"; exit 0; fi; '"$RESET"
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex) --attempts 3
+assert_eq "20d: a transiently failed restate leaves the forfeit" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20d: and is never retried" "$(cat "$d/calls")" 2
+assert_contains "20d: reason says the restate failed" "$(jqf "$RUN_RESULT" .reason)" "the restate attempt ended failed: provider hit a transient failure (exit 1)"
+assert_not_contains "20d: reason is not left optimistic" "$(jqf "$RUN_RESULT" .reason)" "; retrying"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" 'printf "Looked at it.\n" >"$last"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex) --attempts 1
+assert_eq "20e: --attempts 1 makes no restate request" "$(cat "$d/calls")" 1
+assert_eq "20e: one attempt" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "20e: still forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20e: verdictRestated false" "$(jqf "$RUN_RESULT" .verdictRestated)" false
+assert_eq "20e: restateFile null" "$(jqf "$RUN_RESULT" .restateFile)" null
+assert_contains "20e: reason says no attempt was left" "$(jqf "$RUN_RESULT" .reason)" "no attempt was left in the 1-attempt cap to ask the peer to restate its verdict"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" 'if [ "$n" = 1 ]; then '"$RESET"'; fi; printf "Looked at it.\n" >"$last"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+assert_eq "20e: a retry that spent the budget leaves no restate" "$(cat "$d/calls")" 2
+assert_eq "20e: still forfeited after the retry" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_contains "20e: reason names the default cap" "$(jqf "$RUN_RESULT" .reason)" "no attempt was left in the two-attempt cap"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" 'printf "Looked at it.\n" >"$last"; exit 0'
+export PRR_TEST_REAP_FAIL=exit
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+unset PRR_TEST_REAP_FAIL
+assert_eq "20f: an unconfirmed reap makes no restate request" "$(cat "$d/calls")" 1
+assert_eq "20f: no second attempt directory was created" "$(attempt_dir_count "$d/artifacts")" 1
+assert_eq "20f: the review keeps its forfeit" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20f: and its prose" "$(cat "$(jqf "$RUN_RESULT" .proseFile)")" "Looked at it."
+assert_contains "20f: reason states the suppression" "$(jqf "$RUN_RESULT" .reason)" "the request to restate its verdict was suppressed"
+assert_contains "20f: stderr announces the suppression" "$RUN_ERR" "verdict restate request suppressed"
+assert_not_contains "20f: stderr never announces the request" "$RUN_ERR" "asking the peer once"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_muse_fake "$d" 'if grep -qx "BEGIN REVIEW" "$pf"; then printf "VERDICT: PASS\n"; else printf "1. a.py:2 - nit - rename x\n"; fi; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" muse)
+assert_eq "20g: muse recovers a pass" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_eq "20g: verdictRestated true" "$(jqf "$RUN_RESULT" .verdictRestated)" true
+assert_contains "20g: the restate request reached muse's prompt file" "$(cat "$d/prompt-seen.2")" "1. a.py:2 - nit - rename x"
+assert_contains "20g: on the same model as the review" " $(tr '\n' ' ' <"$d/argv.2")" " --model muse-wonder-full-1.0 "
+
+# The empty-reply retry. PROGRESS streams one event on stdout, which Codex
+# --json makes visible as liveProgress.
+PROGRESS='printf "{\"type\":\"turn.started\"}\n"'
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" "$PROGRESS"'; if [ "$n" = 1 ]; then : >"$last"; else printf "VERDICT: ISSUES\n" >"$last"; fi; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+assert_eq "20h: the retry's review is the outcome" "$(jqf "$RUN_RESULT" .outcome)" issues
+assert_eq "20h: two attempts" "$(jqf "$RUN_RESULT" .attempts)" 2
+assert_eq "20h: retried" "$(jqf "$RUN_RESULT" .retried)" true
+assert_eq "20h: liveProgress true" "$(jqf "$RUN_RESULT" .liveProgress)" true
+assert_eq "20h: verdictRestated false (an ordinary verdict)" "$(jqf "$RUN_RESULT" .verdictRestated)" false
+assert_contains "20h: stderr announces the retry" "$RUN_ERR" "empty final message after streamed progress; retrying once"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" "$PROGRESS"'; : >"$last"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+assert_eq "20i: two empty replies stay forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20i: two attempts" "$(jqf "$RUN_RESULT" .attempts)" 2
+assert_eq "20i: no prose" "$(jqf "$RUN_RESULT" .proseFile)" null
+assert_eq "20i: exitStatus 0" "$(jqf "$RUN_RESULT" .exitStatus)" 0
+assert_eq "20i: reason names the exhaustion" "$(jqf "$RUN_RESULT" .reason)" "provider streamed progress, then exited 0 with an empty final message on the final attempt; retry exhausted, two-attempt cap reached"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" "$PROGRESS"'; : >"$last"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex) --attempts 1
+assert_eq "20i: --attempts 1 does not retry an empty reply" "$(cat "$d/calls")" 1
+assert_eq "20i: forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_contains "20i: reason says so" "$(jqf "$RUN_RESULT" .reason)" "empty final message; not retried (--attempts 1)"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" "$PROGRESS"'; : >"$last"; exit 0'
+export PRR_TEST_REAP_FAIL=exit
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+unset PRR_TEST_REAP_FAIL
+assert_eq "20i: an unconfirmed reap stops the empty-reply retry" "$(cat "$d/calls")" 1
+assert_eq "20i: forfeited at one attempt" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_contains "20i: reason states the suppression" "$(jqf "$RUN_RESULT" .reason)" "the retry was suppressed because reaping could not confirm"
+assert_contains "20i: stderr announces the suppression" "$RUN_ERR" "empty-reply retry suppressed"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" ': >"$last"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+assert_eq "20j: an empty reply with nothing streamed is not retried" "$(cat "$d/calls")" 1
+assert_eq "20j: forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20j: reason unchanged" "$(jqf "$RUN_RESULT" .reason)" "provider exited 0 with an empty final message"
+
+d="$(new_case)"
+make_restate_claude "$d" "" ""
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" claude)
+assert_eq "20j: buffered claude's empty reply is not retried" "$(cat "$d/calls")" 1
+assert_eq "20j: buffered claude forfeits" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" "$PROGRESS"'; case "$n" in 1) : >"$last" ;; 2) printf "Looked at it.\n" >"$last" ;; *) printf "VERDICT: PASS\n" >"$last" ;; esac; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex) --attempts 3
+assert_eq "20k: empty reply, verdict-less review, restate → passed" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_eq "20k: three attempts" "$(jqf "$RUN_RESULT" .attempts)" 3
+assert_eq "20k: verdictRestated true" "$(jqf "$RUN_RESULT" .verdictRestated)" true
+assert_eq "20k: the review of record is attempt two's" "$(cat "$(jqf "$RUN_RESULT" .reviewFile)")" "Looked at it."
 
 if [ "$fails" -ne 0 ]; then
 	echo "peer-review-run unit test: $fails/$checks checks FAILED." >&2

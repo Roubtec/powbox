@@ -109,6 +109,22 @@ STATUSLINE_MARKER="$AGENT_CONFIG_DIR/.statusline-command.sh.powbox-seeded"
 # than one of seed-skills.sh's Roubtec/agent-skills roots (see
 # docs/skills-refresh-and-provenance.md D8 on per-call-site source roots).
 STATUSLINE_SOURCE="Roubtec/powbox#docker/claude/agent-container/statusline-command.sh"
+# Serializes statusline_seed_step's whole read/decide/publish/mark transaction
+# across containers (task 002h): the file and its sidecar are two renames, so two
+# containers refreshing from different newer images could otherwise interleave
+# them and leave one's bytes under the other's `sha256=`, which reads as a user
+# customization for good. It lives ON the shared volume, named after
+# seed-claude-plugins.sh's .powbox-plugin-bootstrap.lock, so every container locks
+# the same inode.
+STATUSLINE_LOCK="$AGENT_CONFIG_DIR/.powbox-statusline.lock"
+# Seconds to wait for a peer that holds it. The transaction is a handful of
+# process spawns on a sub-kilobyte file, so an honest holder releases it in
+# milliseconds and 2s leaves two orders of magnitude of headroom — while this
+# wait sits on the SYNCHRONOUS startup path, so it is also the most a peer frozen
+# mid-transaction (`docker pause`, a stopped process) can add to this start.
+# Overridable so the suite need not sit out the default.
+STATUSLINE_LOCK_WAIT="${POWBOX_STATUSLINE_LOCK_WAIT:-2}"
+[[ "$STATUSLINE_LOCK_WAIT" =~ ^[0-9]+([.][0-9]+)?$ ]] || STATUSLINE_LOCK_WAIT=2
 
 # Prints the file's sha256, or nothing when it cannot be computed (unreadable
 # file, or an image without coreutils' sha256sum). Every call site is a bare
@@ -253,17 +269,40 @@ seed_statusline() {
 	# FIRST would make that window leave the honest unmarked state, but would
 	# also unmark the file on every ORDINARY publish failure (read-only file,
 	# ENOSPC), losing the refresh path and the throttle for good. The order stays.
-	# The same misclassification is reachable WITHOUT a crash, between CONTAINERS:
-	# each publish is atomic on its own, but the file and the marker are two
-	# renames, so peers starting from different newer images can interleave them
-	# and leave one peer's bytes under the other's marker. Deliberately not
-	# serialized: an flock like the DETACHED plugin bootstrap's (run_locked in
-	# seed-claude-plugins.sh, which can wait patiently) would sit on the
-	# SYNCHRONOUS startup path here, and would still not bind a peer running an
-	# older hook. Same self-announcing, delete-to-recover outcome as above.
+	# The same misclassification between CONTAINERS — peers from different newer
+	# images interleaving the two renames — is what STATUSLINE_LOCK serializes,
+	# and it binds only publishers that hold it. It remains reachable against a
+	# peer running a pre-lock hook (the rollout window: the rebuild that ships
+	# the lock races images that take none), and on a start whose lock was
+	# unavailable, which proceeds unlocked by design (see statusline_lock). Same
+	# self-announcing, delete-to-recover outcome as above.
 	if ! statusline_write_marker "$body"; then
 		rm -f "$STATUSLINE_MARKER" 2>/dev/null
 	fi
+}
+
+# statusline_lock — take STATUSLINE_LOCK on fd 9 for the rest of the step, whose
+# subshell (invariant B) releases it on exit, whatever ends it. Non-zero ONLY when
+# a peer still holds it after STATUSLINE_LOCK_WAIT, and the step then changes
+# nothing this start: a peer is demonstrably mid-transaction, which is exactly
+# when proceeding would race it, and the next start re-decides from whatever the
+# holder left. A lock that is merely UNAVAILABLE — no flock binary, a lockfile
+# that cannot be opened, a filesystem refusing flock(2) — proceeds unlocked
+# instead, exactly as before the lock existed: no peer is known to be present,
+# and skipping there would not defer the statusline by one start but disable it
+# for good on that image or volume.
+statusline_lock() {
+	local rc=0
+	command -v flock >/dev/null 2>&1 || return 0
+	{ exec 9>>"$STATUSLINE_LOCK"; } 2>/dev/null || return 0
+	# -E gives the timeout its own status, so flock failing outright (ENOLCK, an
+	# unknown option) reads as "unavailable" rather than as "held".
+	flock -E 75 -w "$STATUSLINE_LOCK_WAIT" 9 2>/dev/null || rc=$?
+	[ "$rc" -ne 0 ] || return 0
+	exec 9>&-
+	[ "$rc" -eq 75 ] || return 0
+	echo "Note: another container held $STATUSLINE_LOCK for over ${STATUSLINE_LOCK_WAIT}s, so $STATUSLINE_DST was left as found this start." >&2
+	return 1
 }
 
 # statusline_seed_step — the entire statusline decision. See invariant B: this
@@ -272,6 +311,7 @@ seed_statusline() {
 statusline_seed_step() {
 	local epoch want have
 	[ -f "$STATUSLINE_SRC" ] || return 0
+	statusline_lock || return 0
 	if [ ! -e "$STATUSLINE_DST" ] && [ ! -L "$STATUSLINE_DST" ]; then
 		seed_statusline
 		return 0
@@ -302,9 +342,10 @@ statusline_seed_step() {
 	# between has its bytes replaced, and seed_statusline then records the SOURCE
 	# digest — the marker certifies the overwrite as powbox's own, so nothing is
 	# said and nothing is recoverable. Every other residual here is cosmetic and
-	# self-announcing; this one destroys the user's work. Task 002h does not close
-	# it: that lock binds powbox's publishers, and the writer here is an arbitrary
-	# one (an editor in a peer container on this SHARED volume) that takes no lock.
+	# self-announcing; this one destroys the user's work. STATUSLINE_LOCK does not
+	# close it: the lock binds powbox's publishers, and the writer here is an
+	# arbitrary one (an editor in a peer container on this SHARED volume) that
+	# takes no lock.
 	# Left standing rather than half-guarded because rename(2) has no conditional
 	# form, so a re-check narrows the gap while reading as though it closed it;
 	# task 002i settles which of narrowing, recovery or acceptance this should be.

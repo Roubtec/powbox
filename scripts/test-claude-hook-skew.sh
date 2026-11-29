@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unit tests for docker/shared/entrypoint-claude-hook.sh, in four groups:
+# Unit tests for docker/shared/entrypoint-claude-hook.sh, in five groups:
 #
 #   1. the build-skew shim (tests 1-5),
 #   2. the statusline seed's digest-marker gating (tests 6-15, task 002e),
@@ -7,7 +7,9 @@
 #      than abort: the hook runs under `set -euo pipefail` and entrypoint-core.sh
 #      invokes it UNGUARDED, so a non-zero exit here ends container startup, and
 #   4. the two SYMLINK shapes at the destination (tests 29-30), each decided by a
-#      guard no other case reaches.
+#      guard no other case reaches, and
+#   5. the cross-container LOCK around that seed's transaction (tests 31-33, task
+#      002h): each fallback shape, asserted against the outcome it documents.
 #
 # Test numbers are assertion numbers: every numbered block makes exactly one
 # ok/no/sk call, so passed+failed+skipped in the summary line equals the highest
@@ -270,7 +272,10 @@ SL_PATH="/usr/bin:/bin"
 # CLOSED so every `echo … >&2` in the block fails with EBADF. <path> is explicit so a
 # group-3 case can hand the hook a PATH with one tool taken away or stubbed, and
 # <hook> so test 28 can drive a deliberately sabotaged COPY of the hook instead of
-# the repo file; the hook's own exit status is this function's status.
+# the repo file; the hook's own exit status is this function's status. SL_ENV holds
+# extra VAR=VAL assignments for the hook (the lock cases shorten its wait); a case
+# that sets it empties it again.
+SL_ENV=()
 sl_invoke() {
 	local cfg="$1" seed="$2" path="$3" stderr_mode="${4:-file}" hook="${5:-$HOOK}"
 	local -a cmd=(
@@ -286,6 +291,7 @@ sl_invoke() {
 		PRIMARY_AGENT=claude
 		POWBOX_PLUGIN_BOOTSTRAP=core
 		POWBOX_CODEX_SYNC_BOOTSTRAP=core
+		"${SL_ENV[@]}"
 		bash "$hook"
 	)
 	if [ "$stderr_mode" = closed ]; then
@@ -1045,6 +1051,117 @@ if [ "$RC" = 0 ] &&
 	ok "symlink to a marked, matching file: link replaced by a regular file, target untouched, re-marked"
 else
 	no "symlink to a marked, matching file: link replaced by a regular file, target untouched, re-marked (rc=$RC, dst=$(cat "$DST" 2>/dev/null), target=$(cat "$SL_LINK_TARGET" 2>/dev/null))"
+fi
+
+# ================================================================================
+# Statusline seeding, the CROSS-CONTAINER LOCK (task 002h). STATUSLINE_LOCK
+# serializes the whole read/decide/publish/mark transaction against peer
+# containers on the shared volume. None of these cases has a second publisher —
+# that needs two containers against one volume, a host step — so each pins the
+# fallback its shape takes: a lock that is UNAVAILABLE proceeds unlocked, so the
+# ordinary refresh runs and leaves the file under its own marker; a lock that is
+# HELD past the wait skips the step, leaving file and marker exactly as found.
+# ================================================================================
+
+SL_LOCK_NAME=".powbox-statusline.lock"
+
+# sl_lock_case_setup — a seeded v1 on a fresh volume plus a v2 image, so the hook
+# about to run is due an ordinary refresh. Sets CFG/DST/MK.
+sl_lock_case_setup() {
+	CFG="$(sl_new_cfg)"
+	DST="$CFG/statusline-command.sh"
+	MK="$CFG/.statusline-command.sh.powbox-seeded"
+	sl_seed_full "$SL_SEED_ERR" 100 'v1' v1
+	sl_run "$CFG" "$SL_SEED_ERR"
+	sl_seed_full "$SL_SEED_ERR" 200 'v2' v2
+}
+
+# sl_refreshed_and_paired <cfg> — the unlocked fallback's outcome: the refresh
+# landed and the marker describes exactly the bytes now on disk.
+sl_refreshed_and_paired() {
+	[ "$(cat "$1/statusline-command.sh" 2>/dev/null)" = "v2" ] &&
+		[ "$(sl_key "$1/.statusline-command.sh.powbox-seeded" epoch)" = "200" ] &&
+		[ "$(sl_key "$1/.statusline-command.sh.powbox-seeded" sha256)" = "$(sl_sha "$1/statusline-command.sh")" ]
+}
+
+# --- Test 31: NO flock on PATH -> proceeds unlocked, ordinary refresh -----------
+# An image without util-linux's flock still has to seed and refresh: skipping
+# here would disable the statusline for good on that image, not defer it.
+SL_NOFLOCK_BIN="$WORK_ROOT/bin-noflock"
+if ! sl_bin_mirror "$SL_NOFLOCK_BIN" || ! rm -f "$SL_NOFLOCK_BIN/flock" || [ -e "$SL_NOFLOCK_BIN/flock" ]; then
+	sk "no flock on PATH: refreshes unlocked, paired with its own marker (no usable stub PATH here)"
+else
+	sl_lock_case_setup
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR" "$SL_NOFLOCK_BIN")"
+	if [ "$RC" = 0 ] &&
+		sl_refreshed_and_paired "$CFG" &&
+		[ ! -s "$CFG.stderr" ] &&
+		sl_independent "$CFG" v2; then
+		ok "no flock on PATH: refreshes unlocked, paired with its own marker, others still refresh"
+	else
+		no "no flock on PATH: refreshes unlocked, paired with its own marker, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), stderr=$(cat "$CFG.stderr" 2>/dev/null))"
+	fi
+fi
+
+# --- Test 32: a lockfile that CANNOT be opened -> proceeds unlocked ------------
+# A directory at the lock path refuses the open even to root, so this shape runs
+# everywhere. Same answer as a missing flock, for the same reason.
+sl_lock_case_setup
+rm -f "$CFG/$SL_LOCK_NAME"
+mkdir "$CFG/$SL_LOCK_NAME"
+RC="$(sl_rc "$CFG" "$SL_SEED_ERR")"
+if [ "$RC" = 0 ] &&
+	sl_refreshed_and_paired "$CFG" &&
+	[ -d "$CFG/$SL_LOCK_NAME" ] &&
+	[ -z "$(find "$CFG/$SL_LOCK_NAME" -mindepth 1 -print -quit 2>/dev/null)" ] &&
+	[ ! -s "$CFG.stderr" ] &&
+	sl_independent "$CFG" v2; then
+	ok "unopenable lockfile: refreshes unlocked, paired with its own marker, others still refresh"
+else
+	no "unopenable lockfile: refreshes unlocked, paired with its own marker, others still refresh (rc=$RC, statusline=$(cat "$DST" 2>/dev/null), stderr=$(cat "$CFG.stderr" 2>/dev/null))"
+fi
+
+# --- Test 33: a peer HOLDING the lock past the wait -> skipped, left as found ---
+# A synthetic holder stands in for a peer frozen mid-transaction. The hook must
+# give up after its (shortened) wait rather than sit out the holder, change
+# neither the file nor its marker, and say so; the NEXT start, with the lock
+# free, takes the refresh it deferred — a deferral, not a disablement.
+if ! command -v flock >/dev/null 2>&1; then
+	sk "lock held past the wait: skipped, file and marker as found (no flock here to hold it with)"
+else
+	sl_lock_case_setup
+	MK_BEFORE="$(cat "$MK")"
+	SL_LOCK_READY="$CFG.holder-ready"
+	# `exec sleep` makes $! the very process holding fd 9, so killing it frees the lock.
+	(exec 9>>"$CFG/$SL_LOCK_NAME" && flock 9 && : >"$SL_LOCK_READY" && exec sleep 60) &
+	SL_HOLDER=$!
+	for _ in $(seq 1 50); do
+		[ -e "$SL_LOCK_READY" ] && break
+		sleep 0.1
+	done
+	SL_ENV=(POWBOX_STATUSLINE_LOCK_WAIT=0.3)
+	SL_T0="$(date +%s)"
+	RC="$(sl_rc "$CFG" "$SL_SEED_ERR")"
+	SL_ELAPSED=$(($(date +%s) - SL_T0))
+	SL_NOTE="$(cat "$CFG.stderr" 2>/dev/null || true)"
+	SL_DST_HELD="$(cat "$DST" 2>/dev/null || true)"
+	SL_MK_HELD="$(cat "$MK" 2>/dev/null || true)"
+	kill "$SL_HOLDER" 2>/dev/null || true
+	wait "$SL_HOLDER" 2>/dev/null || true
+	RC2="$(sl_rc "$CFG" "$SL_SEED_ERR")"
+	SL_ENV=()
+	if [ -e "$SL_LOCK_READY" ] &&
+		[ "$RC" = 0 ] && [ "$RC2" = 0 ] &&
+		[ "$SL_ELAPSED" -lt 20 ] &&
+		[ "$SL_DST_HELD" = "v1" ] &&
+		[ "$SL_MK_HELD" = "$MK_BEFORE" ] &&
+		[[ $SL_NOTE == *'held '*"$SL_LOCK_NAME"* ]] &&
+		sl_refreshed_and_paired "$CFG" &&
+		sl_independent "$CFG" v2; then
+		ok "lock held past the wait: skipped with a note, file and marker as found, next start refreshes"
+	else
+		no "lock held past the wait: skipped with a note, file and marker as found, next start refreshes (rc=$RC/$RC2, ${SL_ELAPSED}s, statusline=$SL_DST_HELD, stderr=$SL_NOTE)"
+	fi
 fi
 
 echo

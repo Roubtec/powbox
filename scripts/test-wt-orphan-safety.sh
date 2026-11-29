@@ -3721,6 +3721,30 @@ if [ -z "$miss" ]; then
 else
 	no "wt-remove pg-dev-up report wrong:$miss ($(cat "$EPG"))"
 fi
+# A scope that moved off its RAM data to another directory has two `list` rows
+# under one key, one per data directory: wt-remove prints one note for the key.
+git_quiet -C "$RPG" worktree add -q "$WBPG/task-pg3" -b task-pg3 >/dev/null 2>&1
+TOP_PG3="$(git -C "$WBPG/task-pg3" rev-parse --show-toplevel)"
+cp "$PG_STUB_ROWS" "$PG_STUB_ROWS.saved"
+{
+	printf 'worktree\t2222222222222222\trunning\t5436\tnondurable\tdisk\tpresent\t%s\tpostgres\tapp\t/elsewhere/explicit-pgdata\n' "$TOP_PG3"
+	printf 'worktree\t2222222222222222\tstopped\t-\tnondurable\tram\tpresent\t%s\tpostgres\tapp\t/run/pg-dev-up/1000/2222222222222222/pgdata\n' "$TOP_PG3"
+} >"$PG_STUB_ROWS"
+EPG3="$WORK_ROOT/rpg3.err"
+rc=0
+(cd "$RPG" && bash "$WT_REMOVE" task-pg3 2>"$EPG3") || rc=$?
+mv "$PG_STUB_ROWS.saved" "$PG_STUB_ROWS"
+miss=""
+[ "$rc" -eq 0 ] || miss="$miss exit-$rc"
+[ ! -e "$WBPG/task-pg3" ] || miss="$miss worktree-kept"
+[ "$(grep -c 2222222222222222 "$EPG3")" -eq 1 ] || miss="$miss not-one-note"
+grep -qF "pg-dev-up cluster 2222222222222222 (2 data directories: running, data on disk; stopped, data in RAM) that served the worktree at $(printf '%q' "$WBPG/task-pg3") is still there; 'pg-dev-up list' shows them" "$EPG3" || miss="$miss no-merged-note"
+miss="$miss$(destructive_advice "$EPG3" "$WBPG/task-pg3" "$RPG")"
+if [ -z "$miss" ]; then
+	ok "wt-remove folds a scope's two data directories into one note for its key"
+else
+	no "wt-remove merged pg-dev-up note wrong:$miss ($(cat "$EPG3"))"
+fi
 : >"$PG_STUB_ROWS.fail"
 rc=0
 (cd "$RPG" && bash "$WT_REMOVE" task-pg2 2>"$EPG") || rc=$?

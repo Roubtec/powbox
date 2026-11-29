@@ -704,6 +704,9 @@ try "the cluster records itself as non-durable" grep -qx 'durability=nondurable'
 status_h="$(pg "$REPO_H" -- --worktree status 2>&1)"
 if [[ $status_h == *"cluster: non-durable"*"data on disk"* ]]; then ok "status reports a non-durable cluster on disk"; else ko "status does not report the cluster kind: $status_h"; fi
 try_not "an explicit durability request on an existing non-durable cluster is refused" pg "$REPO_H" POWBOX_PG_DURABLE=1 POSTGRES_DB=app_h -- --worktree up
+durable_h_err="$WORK/durable-h.err"
+pg "$REPO_H" POWBOX_PG_DURABLE=1 POSTGRES_DB=app_h -- --worktree up >/dev/null 2>"$durable_h_err" || true
+if grep -q "Remove it with 'pg-dev-up --worktree destroy'.*'pg-dev-up list' shows every cluster.*or give it another PGDATA" "$durable_h_err"; then ok "the refusal names the scoped destroy and list, and keeps the other remedy"; else ko "the refusal lacks destroy/list: $(cat "$durable_h_err")"; fi
 try "the refused request left the cluster running" pg "$REPO_H" -- --worktree status
 try_not "an invalid POWBOX_PG_DURABLE value is rejected" pg "$WORK" POWBOX_PG_DURABLE=maybe -- url
 
@@ -768,6 +771,7 @@ printf '%s\n' "FATAL:  could not write to file \"pg_wal/xlogtemp\": No space lef
 status_full="$(pg "$REPO_J" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- --worktree status 2>&1)"
 # The sandbox RAM root has room, so only the log line speaks: past tense.
 if [[ $status_full == *"THE RAM DISK WAS FULL"* ]]; then ok "status names a past full RAM disk as such"; else ko "status missed the full RAM disk: $status_full"; fi
+if [[ $status_full == *"'pg-dev-up list' shows each one"*"for this one, 'pg-dev-up --worktree destroy'"*"larger POWBOX_PG_RAM_SIZE"*"POWBOX_PG_DURABLE=1"* ]]; then ok "the RAM-full remedy names list, the scoped destroy and the other remedies"; else ko "the RAM-full remedy lacks list/destroy: $status_full"; fi
 pg "$REPO_J" -- --worktree down >/dev/null 2>&1 || true
 # A container restart empties the RAM disk while the scoped marker (on disk)
 # survives: status says so, and up recreates instead of failing.
@@ -1092,6 +1096,8 @@ row_r_ram="$(awk -F '\t' -v d="$ram_r" '$11 == d' <<<"$rows_r")"
 row_r_disk="$(awk -F '\t' -v d="$explicit_r" '$11 == d' <<<"$rows_r")"
 try "the RAM leftover is listed under its scope's worktree" test "$(row_field "$row_r_ram" 1)/$(row_field "$row_r_ram" 7)/$(row_field "$row_r_ram" 8)" = "worktree/present/$(git -C "$REPO_R" rev-parse --show-toplevel)"
 try "under the same key as the scope's recorded cluster" test "$(row_field "$row_r_ram" 2)" = "$(row_field "$row_r_disk" 2)"
+try "the recorded disk cluster is running" test "$(row_field "$row_r_disk" 3)" = running
+try "the RAM leftover is stopped" test "$(row_field "$row_r_ram" 3)" = stopped
 try "the scoped destroy removes both" pg "$REPO_R" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- --worktree destroy
 try "the explicit disk cluster is gone" test ! -e "$explicit_r"
 try "the RAM leftover is gone" test ! -e "$ram_r"
@@ -1106,6 +1112,30 @@ row_o="$(pg "$WORK" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- list --porcelain 2>/dev/nu
 try "RAM data without an instance here is listed with an unknown owner" test "$(row_field "$row_o" 1)/$(row_field "$row_o" 7)" = "scoped/unknown"
 try "it is destroyable by its key" pg "$WORK" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- --instance "$(row_field "$row_o" 2)" destroy
 try "its RAM data is gone" test ! -e "$data_o"
+echo "== task 089a: remedy messages name the destroy form that fits the cluster =="
+# An unscoped cluster at an explicit PGDATA is removed by the unscoped destroy
+# given that PGDATA; a profile's by its own scoped destroy.
+explicit_ram="$WORK/ram-root/explicit ram"
+explicit_port="$(pick_free_port)"
+STARTED_DATADIRS+=("$explicit_ram")
+pg "$WORK" PGDATA="$explicit_ram" PGPORT="$explicit_port" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- up >/dev/null 2>&1 || ko "unscoped up at an explicit RAM PGDATA failed"
+printf '%s\n' "FATAL:  could not write to file \"pg_wal/xlogtemp\": No space left on device" >>"$explicit_ram/server.log"
+status_xr="$(pg "$WORK" PGDATA="$explicit_ram" PGPORT="$explicit_port" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- status 2>&1 || true)"
+explicit_destroy="PGDATA=$(printf '%q' "$explicit_ram") pg-dev-up destroy"
+if [[ $status_xr == *"for this one, '$explicit_destroy'"* ]]; then ok "the RAM-full remedy names the destroy with the explicit PGDATA"; else ko "the RAM-full remedy misses the explicit form: $status_xr"; fi
+durable_xr_err="$WORK/durable-xr.err"
+try_not "a durable up on the explicit non-durable cluster is refused" pg "$WORK" PGDATA="$explicit_ram" PGPORT="$explicit_port" POWBOX_PG_DURABLE=1 POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- up 2>"$durable_xr_err"
+if grep -qF "Remove it with '$explicit_destroy'" "$durable_xr_err"; then ok "the durability refusal names the destroy with the explicit PGDATA"; else ko "the durability refusal misses the explicit form: $(cat "$durable_xr_err")"; fi
+try "the named destroy removes it" pg "$WORK" PGDATA="$explicit_ram" POWBOX_PG_RAM_ROOT="$RAM_ROOT" -- destroy
+try "its data directory is gone" test ! -e "$explicit_ram"
+pg "$NONGIT" POSTGRES_DB=app_pa -- --profile p089a up >/dev/null 2>&1 || ko "profile up failed"
+data_pa="$(status_datadir "$(pg "$NONGIT" -- --profile p089a status 2>&1)")"
+STARTED_DATADIRS+=("$data_pa")
+durable_pa_err="$WORK/durable-pa.err"
+try_not "a durable up on a non-durable profile cluster is refused" pg "$NONGIT" POWBOX_PG_DURABLE=1 -- --profile p089a up 2>"$durable_pa_err"
+if grep -qF "Remove it with 'pg-dev-up --profile p089a destroy'" "$durable_pa_err"; then ok "the durability refusal names the profile's destroy"; else ko "the durability refusal misses the profile form: $(cat "$durable_pa_err")"; fi
+try "the profile's destroy removes it" pg "$NONGIT" -- --profile p089a destroy
+try "its data directory is gone" test ! -e "$data_pa"
 help_089="$(pg "$WORK" -- help)"
 if [[ $help_089 == *"pg-dev-up destroy"*"pg-dev-up list"* ]]; then ok "help documents destroy and list"; else ko "help lacks destroy/list"; fi
 

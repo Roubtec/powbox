@@ -634,16 +634,37 @@ init_and_start() {
 		-o "$(server_options)" -w start >/dev/null 8>&- 9>&-
 }
 
+# The `destroy` command that removes the cluster at $1, for a remedy message:
+# the current scope's own form, `--instance <key>` for another scope's cluster,
+# else the unscoped form, which needs PGDATA when the cluster is not at a
+# default location.
+destroy_command_for() {
+	local key
+	if key="$(scoped_key_of_datadir "$1")"; then
+		if [ -n "$SCOPED" ] && [ "$key" = "$SCOPE_KEY" ] && [ "$SCOPE_MODE" = worktree ]; then
+			printf '%s\n' "pg-dev-up --worktree destroy"
+		elif [ -n "$SCOPED" ] && [ "$key" = "$SCOPE_KEY" ] && [ "$SCOPE_MODE" = profile ]; then
+			printf 'pg-dev-up --profile %q destroy\n' "$SCOPE_PROFILE_ID"
+		else
+			printf '%s\n' "pg-dev-up --instance $key destroy"
+		fi
+	elif [ -n "$PGDATA_EXPLICIT" ]; then
+		printf 'PGDATA=%q pg-dev-up destroy\n' "$(realpath -m -s -- "$1")"
+	else
+		printf '%s\n' "pg-dev-up destroy"
+	fi
+}
+
 # When $1 sits in RAM and the RAM disk is (nearly) full, or its server log shows
 # a write that failed for lack of room, say so plainly: the suite then sees
 # "No space left on device" / "could not extend file", which is not a test bug.
 ram_full_hint() {
-	local free tail_text=""
+	local free tail_text="" remedy
 	[ "$(storage_of "$1")" = ram ] || return 0
 	[ -d "$PG_RAM_ROOT" ] || return 0
 	free="$(fs_free_mb "$PG_RAM_ROOT" || printf '0')"
 	[ ! -f "$1/server.log" ] || tail_text="$(tail -n 50 "$1/server.log" 2>/dev/null || true)"
-	local remedy="Free room by stopping and deleting clusters you no longer need under $PG_RAM_BASE, relaunch the container with a larger POWBOX_PG_RAM_SIZE, or create the cluster on disk (an explicit PGDATA on disk, or POWBOX_PG_DURABLE=1)."
+	remedy="Free room by destroying clusters you no longer need ('pg-dev-up list' shows each one, where its data lives, and the command that removes it; for this one, '$(destroy_command_for "$1")'), relaunch the container with a larger POWBOX_PG_RAM_SIZE, or create the cluster on disk (an explicit PGDATA on disk, or POWBOX_PG_DURABLE=1)."
 	if [ "$free" -lt 16 ]; then
 		log "THE RAM DISK IS FULL: $PG_RAM_ROOT ($(fs_usage_text "$PG_RAM_ROOT" || printf 'usage unknown')). Database writes fail with 'No space left on device' — that is storage, not a test failure. $remedy"
 	elif [[ $tail_text == *"No space left on device"* ]]; then
@@ -725,7 +746,7 @@ refuse_durability_mismatch() {
 	[ -n "$DURABLE_REQUESTED" ] || return 0
 	[ -s "$PGDATA/PG_VERSION" ] || return 0
 	[ "$(cluster_durability "$PGDATA")" = nondurable ] || return 0
-	log "POWBOX_PG_DURABLE=1 asks for a durable cluster, but the cluster at $PGDATA was created non-durable, and durability is fixed when a cluster is created. Stop it ('down'), delete $PGDATA, then run 'up' again with POWBOX_PG_DURABLE=1 (or give it another PGDATA)."
+	log "POWBOX_PG_DURABLE=1 asks for a durable cluster, but the cluster at $PGDATA was created non-durable, and durability is fixed when a cluster is created. Remove it with '$(destroy_command_for "$PGDATA")', which stops it and deletes its data ('pg-dev-up list' shows every cluster and the command that removes it), then run 'up' again with POWBOX_PG_DURABLE=1 (or give it another PGDATA)."
 	exit 1
 }
 

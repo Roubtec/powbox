@@ -48,6 +48,12 @@ This file is baked into the image from the powbox repository (`docker/shared/age
 - **Why accepted:** by design. Throttling is the concern of the orchestrating skill or workflow that starts the jobs, which knows how many it runs.
 - **Reopen if:** a concrete scheme is proposed that the container can enforce without a skill's cooperation.
 
+### `wt-remove` checks a worktree, then removes it
+
+- **What:** `wt-remove` checks that a worktree holds nothing to lose, then removes it. When it removes with git's `--force`, git does not check again, so a file written in the moment between the check and the removal is lost. That happens on `wt-remove <slug> --force`, and when it removes a worktree whose branch was deleted.
+- **Why accepted:** by design. The gap matters only if another process is writing in a worktree while it is being removed, and one writer per worktree is already the rule. Closing the gap would mean moving the tree aside and checking it again, which is a lot of machinery for a gap of milliseconds.
+- **Reopen if:** work is lost this way.
+
 ## Raised once: not reproduced, or deliberately left alone
 
 ### zsh reads `$var:` followed by a letter as a modifier

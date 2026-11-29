@@ -634,10 +634,8 @@ init_and_start() {
 		-o "$(server_options)" -w start >/dev/null 8>&- 9>&-
 }
 
-# The `destroy` command that removes the cluster at $1, for a remedy message:
-# the current scope's own form, `--instance <key>` for another scope's cluster,
-# else the unscoped form, which needs PGDATA when the cluster is not at a
-# default location.
+# Print the `destroy` command line that removes the cluster whose data
+# directory is $1, for use in a remedy message.
 destroy_command_for() {
 	local key
 	if key="$(scoped_key_of_datadir "$1")"; then

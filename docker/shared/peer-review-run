@@ -98,9 +98,13 @@
 # budget lasts. So does a clean exit with an empty final message from a provider
 # that had streamed progress first (only Codex streams, as `liveProgress:true`):
 # it was working when it stopped, which looks like load rather than a
-# deterministic empty answer. An empty reply with no progress shown is still a
-# plain, unretried `forfeited`, and an empty reply that exhausts the budget
-# stays `forfeited` rather than becoming `failed`. `--attempts` is the whole
+# deterministic empty answer. Progress here means a work event — a top-level
+# `item.*` event (`item.started`/`item.updated`/`item.completed`) in the
+# `--json` stream — and not the `thread.started`/`turn.started` lines Codex
+# writes on launch before the model has done anything, nor turn-end or error
+# events. An empty reply with no work event shown is still a plain, unretried
+# `forfeited`, and an empty reply that exhausts the budget stays `forfeited`
+# rather than becoming `failed`. `--attempts` is the whole
 # budget (default two) — the transient and empty-reply retries, the verdict
 # restate request, and the two fallbacks (Claude login-to-env-credential, Muse
 # preferred-to-floor model) are alternative routes through it, never additive —
@@ -314,7 +318,7 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,303p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,307p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
@@ -1753,6 +1757,15 @@ forward_tick() {
 	FWD_LINES="$total"
 }
 
+# True when the provider's --json stdout holds at least one work event (a
+# top-level `item.*` event). Codex writes `thread.started` and `turn.started`
+# as soon as it launches, so a mere line count would call every live run
+# "progress"; see the "Timeout and retry" header.
+streamed_work_events() { # <provider stdout>
+	jq -Re 'fromjson? | objects | .type | strings | select(startswith("item."))' \
+		"$1" >/dev/null 2>&1
+}
+
 # --- classification helpers --------------------------------------------------
 # An unavailable peer: missing binary, no/expired login, or exhausted usage.
 # These are NON-transient — retrying wastes quota — so they short-circuit retry.
@@ -2071,7 +2084,7 @@ run_attempt() {
 	# Set when Muse refused the requested MODEL for this account; read by the
 	# muse-model-fallback retry route below.
 	ATT_MODEL_DENIED=0
-	# Set when a live-progress provider streamed at least one event and then
+	# Set when a live-progress provider streamed at least one work event and then
 	# exited 0 with an empty final message; read by the empty-reply retry route.
 	ATT_EMPTY_AFTER_PROGRESS=0
 
@@ -2374,8 +2387,8 @@ run_attempt() {
 		# Ran, exited 0, but delivered no usable message: the peer forfeited a
 		# verdict. NEVER a pass on empty output.
 		ATT_OUTCOME=forfeited
-		if [ "$LIVE" = 1 ] && [ "$FWD_LINES" -gt 0 ]; then
-			# It streamed progress first, so it was working when it stopped: that
+		if [ "$LIVE" = 1 ] && streamed_work_events "$out"; then
+			# It streamed work events first, so it was working when it stopped: that
 			# looks like a provider that gave out under load, not a deterministic
 			# empty answer, and the retry routing treats it as retryable. A buffered
 			# provider shows no progress to tell the two apart, so its empty reply

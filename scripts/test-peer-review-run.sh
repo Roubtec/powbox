@@ -4009,12 +4009,13 @@ done
 #        spent the last attempt
 #   20f  the reap gate suppresses the restate request like every other route
 #   20g  muse restates through its prompt file
-#   20h  codex streamed progress, then an empty final message → retried; the
-#        retry's review is the outcome
+#   20h  codex streamed a work event (item.*), then an empty final message →
+#        retried; the retry's review is the outcome
 #   20i  ...exhausted, it stays forfeited (never failed); at --attempts 1 it is
 #        not retried; and the reap gate suppresses it
-#   20j  an empty reply WITHOUT streamed progress is not retried (codex with
-#        nothing streamed, and buffered claude)
+#   20j  an empty reply WITHOUT a streamed work event is not retried (codex
+#        with nothing streamed, codex with only its launch-time
+#        thread.started/turn.started lines, and buffered claude)
 #   20k  the routes compose: an empty-reply retry, then a verdict-less review,
 #        then a restate, inside a three-attempt budget
 # make_restate_claude: the claude fake answers the review prompt with $REVIEW_BODY
@@ -4201,9 +4202,10 @@ assert_eq "20g: verdictRestated true" "$(jqf "$RUN_RESULT" .verdictRestated)" tr
 assert_contains "20g: the restate request reached muse's prompt file" "$(cat "$d/prompt-seen.2")" "1. a.py:2 - nit - rename x"
 assert_contains "20g: on the same model as the review" " $(tr '\n' ' ' <"$d/argv.2")" " --model muse-wonder-full-1.0 "
 
-# The empty-reply retry. PROGRESS streams one event on stdout, which Codex
-# --json makes visible as liveProgress.
-PROGRESS='printf "{\"type\":\"turn.started\"}\n"'
+# The empty-reply retry. STARTED is what Codex --json writes on launch, before
+# the model does anything; PROGRESS adds one work event (an item.* line).
+STARTED='printf "{\"type\":\"thread.started\",\"thread_id\":\"t1\"}\n{\"type\":\"turn.started\"}\n"'
+PROGRESS="$STARTED"'; printf "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"reasoning\",\"text\":\"reading\"}}\n"'
 d="$(new_case)"
 # shellcheck disable=SC2016 # expanded by the fake, not here
 make_counting_codex "$d" "$PROGRESS"'; if [ "$n" = 1 ]; then : >"$last"; else printf "VERDICT: ISSUES\n" >"$last"; fi; exit 0'
@@ -4256,6 +4258,16 @@ run "$d" $(std_args "$d" codex)
 assert_eq "20j: an empty reply with nothing streamed is not retried" "$(cat "$d/calls")" 1
 assert_eq "20j: forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
 assert_eq "20j: reason unchanged" "$(jqf "$RUN_RESULT" .reason)" "provider exited 0 with an empty final message"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_counting_codex "$d" "$STARTED"'; printf "{\"type\":\"turn.completed\"}\n"; : >"$last"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" codex)
+assert_eq "20j: launch-time thread/turn events alone are not progress" "$(cat "$d/calls")" 1
+assert_eq "20j: launch-time events only: forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "20j: launch-time events only: reason unchanged" "$(jqf "$RUN_RESULT" .reason)" "provider exited 0 with an empty final message"
+assert_contains "20j: the launch-time events were still forwarded" "$RUN_ERR" 'turn.started'
 
 d="$(new_case)"
 make_restate_claude "$d" "" ""

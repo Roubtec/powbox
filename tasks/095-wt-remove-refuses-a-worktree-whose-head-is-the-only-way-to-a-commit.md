@@ -16,7 +16,7 @@ Before removing a worktree, `wt-remove` refuses when its detached HEAD, or any r
 
 ## Scope
 
-- The reachability check covers HEAD when it is detached, and every ref under the worktree's own `refs/worktree/`. Read both through the worktree's own git dir, as the rest of the helper does, never through `git -C <wt>`.
+- The check covers HEAD when it is detached, and every ref under the worktree's own `refs/worktree/`. Landmine: `git -C <wt>` resolves upward into the enclosing checkout for a worktree that has lost its `.git` pointer.
 - An unknown answer refuses, as everywhere else in the helper: a ref or a containment query that cannot be read is not proof that nothing is stranded.
 - The success message names the detached commit rather than claiming a branch was kept.
 - Out of scope: commits reachable only from the worktree's HEAD reflog. Every amend and rebase leaves such commits, so guarding them would refuse almost every worktree.
@@ -24,9 +24,9 @@ Before removing a worktree, `wt-remove` refuses when its detached HEAD, or any r
 
 ## Implementation notes
 
-- Where the check sits relative to the existing checks matters for which message wins. An in-progress operation and uncommitted changes should still be reported as they are today. A deleted-branch worktree that passed 082's proof has an unborn HEAD, so it is not detached and its proof already requires a remote-tracking ref to contain its commit.
-- A bisect is already refused, and so are `refs/bisect/*`, which are also per-worktree. Do not report them twice.
-- Keep it light: a single containment query per ref is enough. This is not a reason to add a new mechanism.
+- A worktree that is in the middle of an operation, or that holds uncommitted changes, should still get today's message rather than the new one.
+- `refs/bisect/*` are per-worktree too, but a bisect is already refused, so it should not be reported twice.
+- The maintainer asked for a cheap fix to an edge case. If the guard grows into new machinery, stop and say so rather than build it.
 
 ## Acceptance criteria
 

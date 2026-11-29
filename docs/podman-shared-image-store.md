@@ -474,8 +474,14 @@ steps 3–4 below now depend on a working `podman run` (unblocked by the run-pat
 
 ## Curated image set
 
-Default (in `seed-image-store.sh#default_images`): `postgres:16-alpine`,
+Default (in `seed-image-store.sh#default_images`): `postgres:19-alpine`,
 `redis:7-alpine`, `mariadb:11`, `adminer:latest`. Keep it small — every image
-costs shared store space. Override per environment with
+costs shared store space. The `postgres` tag follows the major the `full` set
+bakes (`PG_MAJOR` in its Dockerfile; `scripts/test-layer-sets.sh` holds the two
+together), not the tag projects most often name, so an agent sees one major
+whether it runs `pg-dev-up` or a container; a compose file naming another tag
+pulls it into its own container's store as before. A seed only adds missing
+images, so a bump leaves the old tag in the store beside the new one until the
+volume is removed. Override per environment with
 `POWBOX_IMAGE_STORE_IMAGES` (whitespace-separated) without editing the script;
 decide later whether to surface that as a launcher-level env var.

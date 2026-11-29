@@ -97,12 +97,13 @@ p=/tmp/powbox-opa-probe && rm -rf "$p" && mkdir -p "$p" && printf "%s\n" "packag
 gitleaks version | grep -qx 8.30.1
 d=/tmp/powbox-gitleaks-probe && rm -rf "$d" && mkdir -p "$d/clean" "$d/leak" && printf "hello\n" > "$d/clean/a.txt" && printf "%s\n" "aws_access_key_id = AKIAZ7Q3LXWNV4PTR2EM" > "$d/leak/creds.txt" && gitleaks dir "$d/clean" --no-banner --redact >/dev/null 2>&1 && { rc=0; gitleaks dir "$d/leak" --no-banner --redact >/dev/null 2>&1 || rc=$?; [ "$rc" -eq 1 ]; }
 
-# PostgreSQL 16 and pg-dev-up. `pg-dev-up check` runs the server binaries it
-# resolves (initdb, postgres). Stage 2 starts real clusters, but only on an
-# image that has pg-dev-up, so these probes are what fail a full image that
-# lost it.
-psql --version >/dev/null
-pg-dev-up check >/dev/null
+# PostgreSQL and pg-dev-up. `pg-dev-up check` runs the server binaries it
+# resolves (initdb, postgres). The major in the two version probes is the one
+# the Dockerfile's PG_MAJOR installs (bump them with it). Stage 2 starts real
+# clusters, but only on an image that has pg-dev-up, so these probes are what
+# fail a full image that lost it.
+psql --version | grep -q "(PostgreSQL) 19\."
+pg-dev-up check 2>/dev/null | grep -q "^postgres (PostgreSQL) 19\."
 
 # Rootless Podman: the engine, the docker shim and podman-compose; the helpers
 # the engine runs (the uid/gid mappers, fuse-overlayfs, slirp4netns, pasta,

@@ -44,9 +44,13 @@ MARKER="${STORE}/.powbox-image-store-seeded"
 # separated) to add project-specific bases without editing this file. Keep this
 # small and deliberate — only ubiquitous dev backing services earn a slot, since
 # every image here costs store space shared by all projects.
+# The postgres tag follows the major the full set bakes (PG_MAJOR in its
+# Dockerfile; scripts/test-layer-sets.sh holds the two together), not the tag
+# projects most often name: one major across the image, and projects are moved
+# forward to it rather than the cache tracking where they lag.
 default_images() {
 	cat <<-'EOF'
-		docker.io/library/postgres:16-alpine
+		docker.io/library/postgres:19-alpine
 		docker.io/library/redis:7-alpine
 		docker.io/library/mariadb:11
 		docker.io/library/adminer:latest

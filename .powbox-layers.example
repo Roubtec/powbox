@@ -6,7 +6,7 @@
 #     the agent image is built directly on the lean base.
 #   - full: the maintainer's bundle in docker/layers/full/, the tools the lean
 #     base leaves out: the language toolchains (Go, .NET, PowerShell, PHP, OPA,
-#     sqlcmd/bcp, CMake/Ninja/ccache), PostgreSQL 16 with pg-dev-up, rootless
+#     sqlcmd/bcp, CMake/Ninja/ccache), PostgreSQL 19 with pg-dev-up, rootless
 #     Podman, and the browser set's stack.
 #   - browser: a headless browser stack in docker/layers/browser/ (Chromium,
 #     Marp CLI, Mermaid CLI, the Playwright CLI), for turning decks, diagrams

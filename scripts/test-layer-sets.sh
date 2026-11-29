@@ -1731,6 +1731,61 @@ else
 	assert_eq "browser stack: full runs every browser probe, in the same order" "$full_subset" "$browser_probes"
 fi
 
+# ---------------------------------------------------------------------------
+# 9. The full set names one PostgreSQL major
+# ---------------------------------------------------------------------------
+
+echo "Test: the full set names the PostgreSQL major its Dockerfile installs wherever it names one"
+
+# PG_MAJOR is what the build installs; the pre-cached image tag, the version
+# probes, the agent notes and reference and the docs cannot derive it, so each
+# keeps a literal copy, and a bump that misses one fails here, naming it.
+pg_major="$(sed -n 's/^ARG PG_MAJOR=\([0-9][0-9]*\)$/\1/p' "$FULL_DIR/Dockerfile")"
+# Files that must name the major; the Dockerfile and pg-dev-up are only
+# scanned, so a literal major creeping into either fails too.
+pg_major_copies=(
+	docker/layers/full/seed-image-store.sh
+	docker/layers/full/smoke-probes.txt
+	docker/layers/full/agent-notes.md
+	docker/layers/full/agent-reference/tooling.md
+	docker/layers/full/agent-reference/local-postgresql.md
+	README.md
+	.powbox-layers.example
+	docs/architecture.md
+	docs/podman-shared-image-store.md
+	docs/rootless-podman.md
+)
+# Whole lines, as <file><TAB><line>, that record a past major on purpose (a
+# dated run-log row, a migration note) and so are not scanned. An edit to one
+# makes it a stray again.
+pg_major_history=(
+	"docs/rootless-podman.md	| 2. Persistent volume | **PASS** | postgres:16-alpine on \`probe-pgdata\`; reached over published \`127.0.0.1:5432\` from this container (got \`42\`); data survived \`rm -f\` + re-run (count \`1\`). Default-network \`-p\` works (rootlessport handler). |"
+	"docs/rootless-podman.md	dropped \`postgresql-contrib-16\` (its modules now ship inside \`postgresql-16\`);"
+)
+# pg_major_scan_text <file>: the file with its history lines blanked, so the
+# line numbers grep reports stay the file's own.
+pg_major_scan_text() {
+	awk -v f="$1" 'NR == FNR { t = index($0, "\t"); if (substr($0, 1, t - 1) == f) skip[substr($0, t + 1)] = 1; next }
+		{ print (($0 in skip) ? "" : $0) }' <(printf '%s\n' "${pg_major_history[@]}") "$ROOT_DIR/$1"
+}
+pg_major_mention='PostgreSQL\)? [0-9]+|postgres:[0-9]+|postgresql-(client-)?[0-9]+'
+if [ -z "$pg_major" ]; then
+	ko "PostgreSQL major: docker/layers/full/Dockerfile has no 'ARG PG_MAJOR=<number>' line"
+else
+	stray=""
+	missing=""
+	for f in docker/layers/full/Dockerfile docker/layers/full/pg-dev-up "${pg_major_copies[@]}"; do
+		while IFS= read -r hit; do
+			[ "${hit##*[!0-9]}" = "$pg_major" ] || stray="${stray}${f}:${hit} "
+		done < <(pg_major_scan_text "$f" | grep -noE "$pg_major_mention" || true)
+	done
+	for f in "${pg_major_copies[@]}"; do
+		grep -qE "(PostgreSQL\)? |postgres:)${pg_major}([^0-9]|\$)" "$ROOT_DIR/$f" || missing="${missing}${f} "
+	done
+	assert_eq "PostgreSQL major: no mention names a major other than PG_MAJOR ($pg_major)" "$stray" ""
+	assert_eq "PostgreSQL major: every copy names PG_MAJOR ($pg_major)" "$missing" ""
+fi
+
 echo
 echo "layer-set tests: ${pass} passed, ${fail} failed, ${skip} skipped"
 [ "$fail" -eq 0 ]

@@ -20,6 +20,9 @@
 # silently used), `list` shows every cluster read-only with its owner, and
 # `destroy` removes a cluster completely but only one pg-dev-up created and
 # marked — never an arbitrary directory an explicit PGDATA names.
+# Task 091a: a cluster another major created is started by that major's server
+# when it is installed, recreated when non-durable and none is, and otherwise
+# refused with how to keep its data, before any start is attempted.
 #
 # Runs the real repo copy of pg-dev-up directly against the baked PostgreSQL
 # server binaries — no image build. Everything is confined to a private temp
@@ -52,7 +55,7 @@ find_bindir() {
 	printf '%s\n' "$best"
 }
 if ! BINDIR="$(find_bindir)"; then
-	echo "pg-dev-up scoped test skipped: PostgreSQL server binaries not found (install postgresql-16 to run it)."
+	echo "pg-dev-up scoped test skipped: PostgreSQL server binaries not found (install a postgresql-<major> server package to run it)."
 	exit 0
 fi
 
@@ -1138,6 +1141,93 @@ try "the profile's destroy removes it" pg "$NONGIT" -- --profile p089a destroy
 try "its data directory is gone" test ! -e "$data_pa"
 help_089="$(pg "$WORK" -- help)"
 if [[ $help_089 == *"pg-dev-up destroy"*"pg-dev-up list"* ]]; then ok "help documents destroy and list"; else ko "help lacks destroy/list"; fi
+
+echo "== task 091a: a cluster another PostgreSQL major created =="
+# A data directory starts only under the major that created it. No installed
+# server can start one whose PG_VERSION names an absent major, which stands in
+# for a cluster that outlived an image with an older major.
+newest_major="${BINDIR%/bin}"
+newest_major="${newest_major##*/}"
+absent_major=99
+if [ -e "/usr/lib/postgresql/$absent_major" ]; then
+	ko "PostgreSQL $absent_major is installed, so it cannot stand in for an absent major"
+fi
+other_nd="$WORK/other-major-nondurable"
+other_nd_port="$(pick_free_port)"
+STARTED_DATADIRS+=("$other_nd")
+url_ond="$(pg "$WORK" PGDATA="$other_nd" PGPORT="$other_nd_port" -- up 2>/dev/null | tail -1)"
+psql "$url_ond" -qc 'create table old_major_marker (i int)' >/dev/null 2>&1 || ko "could not write to the cluster made for the other-major case"
+pg "$WORK" PGDATA="$other_nd" PGPORT="$other_nd_port" -- down >/dev/null 2>&1 || true
+printf '%s\n' "$absent_major" >"$other_nd/PG_VERSION"
+status_ond="$(pg "$WORK" PGDATA="$other_nd" PGPORT="$other_nd_port" -- status 2>&1 || true)"
+if [[ $status_ond == *"created by PostgreSQL $absent_major, whose server this container does not have; the next 'up' recreates it empty with PostgreSQL $newest_major."* ]]; then ok "status says a non-durable cluster of an absent major is recreated by the next up"; else ko "status does not explain the other major: $status_ond"; fi
+ond_err="$WORK/other-major-nd.err"
+url_ond2="$(pg "$WORK" PGDATA="$other_nd" PGPORT="$other_nd_port" -- up 2>"$ond_err" | tail -1)"
+if grep -qF "The non-durable cluster at $other_nd was created by PostgreSQL $absent_major, whose server this container does not have" "$ond_err" && grep -qF "so recreating it empty with PostgreSQL $newest_major." "$ond_err"; then ok "up says why it recreates the non-durable cluster"; else ko "up does not explain the recreation: $(cat "$ond_err")"; fi
+try "the recreated cluster is the newest major's" test "$(cat "$other_nd/PG_VERSION" 2>/dev/null)" = "$newest_major"
+try "the recreated cluster is empty (old table gone)" test "$(psql "$url_ond2" -tAc "select count(*) from pg_class where relname = 'old_major_marker'" 2>/dev/null || true)" = "0"
+pg "$WORK" PGDATA="$other_nd" PGPORT="$other_nd_port" -- down >/dev/null 2>&1 || true
+
+other_d="$WORK/other-major-durable"
+other_d_port="$(pick_free_port)"
+STARTED_DATADIRS+=("$other_d")
+pg "$WORK" PGDATA="$other_d" PGPORT="$other_d_port" POWBOX_PG_DURABLE=1 -- up >/dev/null 2>&1 || ko "durable up for the other-major case failed"
+pg "$WORK" PGDATA="$other_d" PGPORT="$other_d_port" -- down >/dev/null 2>&1 || true
+printf '%s\n' "$absent_major" >"$other_d/PG_VERSION"
+od_err="$WORK/other-major-d.err"
+try_not "up refuses a durable cluster of an absent major" pg "$WORK" PGDATA="$other_d" PGPORT="$other_d_port" -- up 2>"$od_err"
+if grep -qF "The durable cluster at $other_d was created by PostgreSQL $absent_major, whose server this container does not have" "$od_err" &&
+	grep -qF "sudo apt-get update && sudo apt-get install -y postgresql-$absent_major" "$od_err" &&
+	grep -qF "remove it with 'PGDATA=$(printf '%q' "$other_d") pg-dev-up destroy'" "$od_err"; then
+	ok "the refusal names the major, the old server's install and the destroy that fits"
+else
+	ko "the refusal lacks the major, the install or the destroy: $(cat "$od_err")"
+fi
+try "the refused cluster's data is left in place" test "$(cat "$other_d/PG_VERSION" 2>/dev/null)" = "$absent_major"
+try "the refusal started no server" test ! -e "$other_d/postmaster.pid"
+status_od="$(pg "$WORK" PGDATA="$other_d" PGPORT="$other_d_port" -- status 2>&1 || true)"
+if [[ $status_od == *"created by PostgreSQL $absent_major, whose server this container does not have, so 'up' cannot start it."* ]]; then ok "status says up cannot start the durable cluster"; else ko "status does not explain the durable other-major cluster: $status_od"; fi
+rm -f "$other_d/pg-dev-up.cluster"
+pg "$WORK" PGDATA="$other_d" PGPORT="$other_d_port" -- up >/dev/null 2>"$od_err" || true
+if grep -qF "delete $other_d yourself" "$od_err"; then ok "for an unrecorded cluster the refusal says destroy cannot remove it"; else ko "the unrecorded refusal names a destroy that would refuse: $(cat "$od_err")"; fi
+
+# Scoped: the refusal comes after the scope's rollback trap is armed, and must
+# leave the scope's markers describing the same cluster.
+pg "$NONGIT" POWBOX_PG_DURABLE=1 -- --profile p091a up >/dev/null 2>&1 || ko "durable profile up for the other-major case failed"
+data_om="$(status_datadir "$(pg "$NONGIT" -- --profile p091a status 2>&1)")"
+STARTED_DATADIRS+=("$data_om")
+pg "$NONGIT" -- --profile p091a down >/dev/null 2>&1 || true
+printf '%s\n' "$absent_major" >"$data_om/PG_VERSION"
+om_err="$WORK/other-major-profile.err"
+try_not "a scoped up refuses a durable cluster of an absent major" pg "$NONGIT" -- --profile p091a up 2>"$om_err"
+if grep -qF "remove it with 'pg-dev-up --profile p091a destroy'" "$om_err"; then ok "the scoped refusal names the profile's destroy"; else ko "the scoped refusal misses the profile form: $(cat "$om_err")"; fi
+try "the scope still resolves the same data directory" test "$(status_datadir "$(pg "$NONGIT" -- --profile p091a status 2>&1)")" = "$data_om"
+try "the profile's destroy removes the other-major cluster" pg "$NONGIT" -- --profile p091a destroy
+
+# With an older major's server installed beside the newest, up starts that
+# major's cluster with it; only a host with two majors can show this.
+older_major=""
+for d in /usr/lib/postgresql/*/bin; do
+	[ -x "$d/initdb" ] && [ "$d" != "$BINDIR" ] || continue
+	m="${d%/bin}"
+	older_major="${m##*/}"
+done
+if [ -z "$older_major" ]; then
+	echo "  skip an older installed major's cluster starts with that major (only PostgreSQL $newest_major is installed)"
+else
+	older_dir="$WORK/older-major"
+	older_port="$(pick_free_port)"
+	STARTED_DATADIRS+=("$older_dir")
+	"/usr/lib/postgresql/$older_major/bin/initdb" -D "$older_dir" -U postgres --auth=trust --locale=C --encoding=UTF8 >/dev/null 2>&1 || ko "initdb $older_major failed"
+	older_err="$WORK/older-major.err"
+	url_older="$(pg "$WORK" PGDATA="$older_dir" PGPORT="$older_port" -- up 2>"$older_err" | tail -1)"
+	if grep -qF "created by PostgreSQL $older_major; starting it with that major's server" "$older_err"; then ok "up says it starts the PostgreSQL $older_major cluster with that major"; else ko "up does not name the older major: $(cat "$older_err")"; fi
+	try "the running server is PostgreSQL $older_major" test "$(psql "$url_older" -tAc 'show server_version_num' 2>/dev/null | cut -c1-2)" = "$older_major"
+	status_older="$(pg "$WORK" PGDATA="$older_dir" PGPORT="$older_port" -- status 2>&1 || true)"
+	if [[ $status_older == *"created by PostgreSQL $older_major and starts with that major's server"* ]]; then ok "status says which major's server starts it"; else ko "status does not name the older major: $status_older"; fi
+	try "the newest major's tools stop the older server" pg "$WORK" PGDATA="$older_dir" PGPORT="$older_port" -- down
+	try "the older server is stopped" test ! -e "$older_dir/postmaster.pid"
+fi
 
 echo "== unscoped invocations keep the historical port and credentials =="
 # PGDATA names an empty spot, so a real unscoped cluster in this container (and

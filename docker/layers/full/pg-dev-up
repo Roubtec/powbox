@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pg-dev-up — stand up a throwaway local PostgreSQL for integration suites.
 #
-# powbox bakes the PostgreSQL 16 server binaries but deliberately does NOT
+# powbox bakes the PostgreSQL server binaries but deliberately does NOT
 # auto-start a daemon (most containers never need one, and an always-on server
 # would clash with a project's own docker-compose Postgres). This helper does
 # the initdb + start + createdb dance on demand, as the unprivileged `node`
@@ -58,6 +58,13 @@
 # choice is recorded in the data directory (pg-dev-up.cluster) and kept for the
 # cluster's life, so later commands need not repeat it; a cluster created before
 # that record existed counts as durable. `status` reports which kind it is.
+#
+# Majors. A new cluster gets the newest installed PostgreSQL major. A data
+# directory starts only under the major that created it, so `up` starts an
+# existing cluster with that major's server when it is installed beside the
+# newest. When it is not, `up` recreates a non-durable cluster empty with the
+# newest major (its data was throwaway) and refuses a durable or unrecorded one,
+# saying how to keep its data; `status` says the same.
 #
 # Credentials. `up` records the role, password and database it set the cluster
 # up with in that same record, so a later `url` or `status` describes the
@@ -310,10 +317,11 @@ atomic_write() {
 }
 
 # Debian keeps the server binaries (initdb, pg_ctl, postgres) off PATH under
-# /usr/lib/postgresql/<major>/bin; pick the highest installed major version.
+# $PG_LIB_ROOT/<major>/bin; a new cluster gets the highest installed major.
+PG_LIB_ROOT=/usr/lib/postgresql
 find_bindir() {
 	local d best=""
-	for d in /usr/lib/postgresql/*/bin; do
+	for d in "$PG_LIB_ROOT"/*/bin; do
 		[ -x "$d/initdb" ] || continue
 		if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$best" "$d" | sort -V | tail -1)" = "$d" ]; then
 			best="$d"
@@ -324,12 +332,34 @@ find_bindir() {
 }
 
 BINDIR="$(find_bindir || true)"
+NEWEST_MAJOR="${BINDIR%/bin}"
+NEWEST_MAJOR="${NEWEST_MAJOR##*/}"
 
 require_bindir() {
 	if [ -z "$BINDIR" ]; then
-		log "PostgreSQL server binaries not found (expected /usr/lib/postgresql/*/bin)."
+		log "PostgreSQL server binaries not found (expected $PG_LIB_ROOT/*/bin)."
 		exit 1
 	fi
+}
+
+# The PostgreSQL major that created the cluster in $1, from its PG_VERSION.
+cluster_major() {
+	local v
+	v="$(head -n 1 -- "$1/PG_VERSION" 2>/dev/null)" || return 1
+	[[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+	printf '%s\n' "$v"
+}
+
+# The server binaries that start the cluster in $1: its own major's for an
+# existing cluster (fails when that server is not installed), else the newest.
+server_bindir_for() {
+	local major
+	if ! major="$(cluster_major "$1")"; then
+		printf '%s\n' "$BINDIR"
+		return 0
+	fi
+	[ -x "$PG_LIB_ROOT/$major/bin/postgres" ] && [ -x "$PG_LIB_ROOT/$major/bin/pg_ctl" ] || return 1
+	printf '%s\n' "$PG_LIB_ROOT/$major/bin"
 }
 
 # --- durability + storage ---------------------------------------------------
@@ -620,6 +650,8 @@ init_and_start() {
 	# pg_ctl -o option string (pg_ctl runs -o through a shell). Covers an explicit
 	# PGPORT, an auto-allocated one, and a value reused from a recorded marker.
 	validate_port "$PGPORT"
+	local bindir
+	bindir="$(server_bindir_for "$PGDATA")" || return 1
 	log "Starting PostgreSQL on $PG_HOST:$PGPORT…"
 	# Mark that we are about to bring a NEW postmaster live, BEFORE running
 	# pg_ctl. `pg_ctl -w start` can return non-zero on a startup TIMEOUT while
@@ -630,7 +662,7 @@ init_and_start() {
 	# Close the scoped lock fds (8 = instance uplock, 9 = port lock) for the
 	# postmaster: it daemonizes and would otherwise inherit fd 8 and hold that
 	# advisory flock for its whole lifetime, deadlocking the next `up`.
-	"$BINDIR/pg_ctl" -D "$PGDATA" -l "$PGDATA/server.log" \
+	"$bindir/pg_ctl" -D "$PGDATA" -l "$PGDATA/server.log" \
 		-o "$(server_options)" -w start >/dev/null 8>&- 9>&-
 }
 
@@ -746,6 +778,54 @@ refuse_durability_mismatch() {
 	[ "$(cluster_durability "$PGDATA")" = nondurable ] || return 0
 	log "POWBOX_PG_DURABLE=1 asks for a durable cluster, but the cluster at $PGDATA was created non-durable, and durability is fixed when a cluster is created. Remove it with '$(destroy_command_for "$PGDATA")', which stops it and deletes its data ('pg-dev-up list' shows every cluster and the command that removes it), then run 'up' again with POWBOX_PG_DURABLE=1 (or give it another PGDATA)."
 	exit 1
+}
+
+# What to do about the cluster at $PGDATA, which PostgreSQL $1 created and no
+# installed server can start.
+other_major_remedy() {
+	local drop
+	if [ -f "$PGDATA/$CLUSTER_RECORD" ]; then
+		drop="remove it with '$(destroy_command_for "$PGDATA")'"
+	else
+		drop="delete $PGDATA yourself ('destroy' refuses a cluster without pg-dev-up's record)"
+	fi
+	printf '%s\n' "To keep its data, install that major's server beside the newer one ('sudo apt-get update && sudo apt-get install -y postgresql-$1'), run 'up' again, which then starts the cluster with it, and copy the data out with pg_dump (or upgrade the directory with pg_upgrade). If you do not need the data, $drop."
+}
+
+# A data directory starts only under the PostgreSQL major that created it.
+# Before `up` starts a cluster another major created, say which server starts
+# it, or, when none installed can: recreate a non-durable one (its data was
+# throwaway) and refuse a durable or unrecorded one.
+prepare_other_major() {
+	local major
+	major="$(cluster_major "$PGDATA")" || return 0
+	[ "$major" != "$NEWEST_MAJOR" ] || return 0
+	if server_bindir_for "$PGDATA" >/dev/null; then
+		log "The cluster at $PGDATA was created by PostgreSQL $major; starting it with that major's server, installed beside PostgreSQL $NEWEST_MAJOR (the major new clusters get)."
+	elif [ "$(cluster_durability "$PGDATA")" = nondurable ]; then
+		log "The non-durable cluster at $PGDATA was created by PostgreSQL $major, whose server this container does not have (its PostgreSQL $NEWEST_MAJOR cannot start it); its data was throwaway, so recreating it empty with PostgreSQL $NEWEST_MAJOR."
+		if ! discard_cluster_dir "$PGDATA"; then
+			log "could not clear $PGDATA to recreate the cluster; remove it and run 'up' again."
+			exit 1
+		fi
+	else
+		log "The durable cluster at $PGDATA was created by PostgreSQL $major, whose server this container does not have: its PostgreSQL $NEWEST_MAJOR cannot start a data directory another major created, and pg-dev-up never discards a durable cluster. $(other_major_remedy "$major")"
+		exit 1
+	fi
+}
+
+# For status: a line on a cluster another major created.
+describe_major() {
+	local major
+	major="$(cluster_major "$PGDATA")" || return 0
+	[ "$major" != "$NEWEST_MAJOR" ] || return 0
+	if server_bindir_for "$PGDATA" >/dev/null; then
+		log "it was created by PostgreSQL $major and starts with that major's server, installed beside PostgreSQL $NEWEST_MAJOR (the major new clusters get)."
+	elif [ "$(cluster_durability "$PGDATA")" = nondurable ]; then
+		log "it was created by PostgreSQL $major, whose server this container does not have; the next 'up' recreates it empty with PostgreSQL $NEWEST_MAJOR."
+	else
+		log "it was created by PostgreSQL $major, whose server this container does not have, so 'up' cannot start it. $(other_major_remedy "$major")"
+	fi
 }
 
 # One line on what kind of cluster $PGDATA is, for status and up.
@@ -1431,6 +1511,7 @@ cmd_up() {
 			log "scoped port $PGPORT is already in use by another process; refusing to start (free it or set a different PGPORT)."
 			exit 1
 		fi
+		prepare_other_major
 		if ! init_and_start; then
 			recover_unstartable_cluster
 		fi
@@ -1502,11 +1583,13 @@ cmd_status() {
 	if pg_running; then
 		log "running on $PG_HOST:$PGPORT (PGDATA=$PGDATA)"
 		describe_cluster
+		describe_major
 		describe_credentials
 		ram_full_hint "$PGDATA"
 	else
 		log "not running (PGDATA=$PGDATA)"
 		describe_cluster
+		describe_major
 		describe_credentials
 		ram_full_hint "$PGDATA"
 		return 1

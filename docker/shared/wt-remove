@@ -51,6 +51,11 @@
 #     set are proven identical to the commit it was last on AND a remote-tracking
 #     ref contains that commit; otherwise the refusal names the branch, the
 #     commit, and which half of the proof failed (see deleted_branch_proof)
+#   * a detached HEAD, or a ref under the worktree's own refs/worktree/, at a
+#     commit that no branch, tag or remote-tracking ref contains, since both go
+#     with the worktree and would leave that commit unreachable (or that cannot be
+#     read, fail safe again). Commits reachable only from the HEAD reflog are not
+#     guarded (see the check itself)
 # Both the operation state and the status are read through the worktree's OWN
 # git dir, resolved from the repository's registrations — never as `git -C <wt>`,
 # which resolves upward into the enclosing checkout for a worktree that lost its
@@ -694,6 +699,68 @@ if [ -n "$PORCELAIN" ]; then
 		die "worktree has uncommitted changes; commit (and push) them, or move them aside, before removing the worktree at $(shq "$WT")"
 fi
 
+# Commits only this worktree can reach. A detached HEAD and the refs under
+# refs/worktree/ live in the worktree's admin dir and are removed with it, so a
+# commit that no branch, tag or remote-tracking ref contains would be left
+# unreachable for a later gc. Commits reachable only from the HEAD reflog are out
+# of scope: every amend and rebase leaves some, so guarding them would refuse
+# almost every worktree. refs/bisect/ is per-worktree too, but a bisect was
+# already refused above.
+#
+# `for-each-ref` skips a ref it cannot read with only a warning on stderr and
+# exit 0, so its output is merged with stderr and any line not in the requested
+# shape refuses: an unreadable ref is not proof that nothing is stranded.
+STRANDED=()
+REACHED_BY=""
+# stranded_check <ref name> <commit-ish> — sets CHECKED_COMMIT and REACHED_BY,
+# and records <ref name> in STRANDED when nothing else contains the commit.
+stranded_check() {
+	local refs
+	CHECKED_COMMIT="$(git --git-dir="$GITDIR" rev-parse --verify --quiet "$2^{commit}" 2>/dev/null)" ||
+		die "the worktree at $(shq "$WT") has $1 at an object that cannot be read as a commit, so it cannot be shown to be reachable from anywhere else; refusing to remove it (nothing was changed)"
+	refs="$(git --git-dir="$GITDIR" for-each-ref --count=1 --contains "$CHECKED_COMMIT" --format='%(refname:short)' refs/heads/ refs/tags/ refs/remotes/ 2>/dev/null)" ||
+		die "the worktree at $(shq "$WT") has $1 at $CHECKED_COMMIT, and whether a branch, tag or remote-tracking ref contains it could not be read; refusing to remove it (nothing was changed)"
+	REACHED_BY="$refs"
+	[ -n "$refs" ] || STRANDED+=("$1 $CHECKED_COMMIT")
+}
+
+DETACHED_AT=""
+DETACHED_REACHED_BY=""
+_rc=0
+git --git-dir="$GITDIR" symbolic-ref --quiet HEAD >/dev/null 2>&1 || _rc=$?
+case "$_rc" in
+0) ;;
+1)
+	stranded_check "HEAD (detached)" HEAD
+	DETACHED_AT="$CHECKED_COMMIT"
+	DETACHED_REACHED_BY="$REACHED_BY"
+	;;
+*) die "cannot tell whether the worktree at $(shq "$WT") is on a branch (git exited $_rc reading its HEAD), so the commit it is on cannot be shown to be reachable from anywhere else; refusing to remove it (nothing was changed)" ;;
+esac
+
+_wt_refs=""
+_wt_refs="$(git --git-dir="$GITDIR" for-each-ref --format='ref %(refname) %(objectname)' refs/worktree/ 2>&1)" ||
+	die "cannot list the refs under refs/worktree/ of the worktree at $(shq "$WT"), so they cannot be shown to point at commits reachable from anywhere else; refusing to remove it (nothing was changed)"
+while IFS= read -r _line; do
+	case "$_line" in
+	"") ;;
+	"ref refs/worktree/"*)
+		read -r _ _name _oid <<<"$_line"
+		stranded_check "$_name" "$_oid"
+		;;
+	*) die "not every ref under refs/worktree/ of the worktree at $(shq "$WT") could be read, so they cannot be shown to point at commits reachable from anywhere else; refusing to remove it (nothing was changed). Look: 'git -C $(shq "$WT") for-each-ref refs/worktree/'." ;;
+	esac
+done <<<"$_wt_refs"
+
+if [ "${#STRANDED[@]}" -gt 0 ]; then
+	for _entry in "${STRANDED[@]}"; do
+		_c="${_entry##* }"
+		printf '%s\n' "wt-remove: the worktree at $(shq "$WT") has ${_entry% *} at $_c, which no branch, tag or remote-tracking ref contains; removing the worktree would take that ref with it and leave the commit unreachable. Keep it first, for example with 'git -C $(shq "$WT") branch keep-${_c:0:12} $_c'." >&2
+	done
+	printf '%s\n' "wt-remove: refusing to remove the worktree at $(shq "$WT"); nothing was changed, and this refusal stands however the command was invoked." >&2
+	exit 1
+fi
+
 if [ -n "$DELETED_BRANCH_COMMIT" ]; then
 	git -C "$ROOT" worktree remove --force "$WT" >&2
 	remove_lint_cache
@@ -708,5 +775,9 @@ else
 	git -C "$ROOT" worktree remove "$WT" >&2
 fi
 remove_lint_cache
-printf '%s\n' "wt-remove: removed the worktree at $(shq "$WT") (branch kept)" >&2
+if [ -n "$DETACHED_AT" ]; then
+	printf '%s\n' "wt-remove: removed the worktree at $(shq "$WT"); it was detached at $DETACHED_AT, which $DETACHED_REACHED_BY contains" >&2
+else
+	printf '%s\n' "wt-remove: removed the worktree at $(shq "$WT") (branch kept)" >&2
+fi
 report_pg_clusters

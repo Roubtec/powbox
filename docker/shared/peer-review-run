@@ -38,7 +38,9 @@
 #                    timeout is one, so the worst case is every attempt running
 #                    to its deadline. `--attempts 1` trades the retry for one
 #                    long attempt, which suits a slow reviewer: a retry starts
-#                    the review again from nothing.
+#                    the review again from nothing. A verdict restate request
+#                    (see "Recovering a verdict" below) spends one of these
+#                    attempts too, so `--attempts 1` also forgoes it.
 #   --model          model the PEER reviews with. Default: `opus` for claude.
 #                    For codex with no --model, the ROOT top-level `model` in
 #                    ${CODEX_HOME:-~/.codex}/config.toml is recovered and passed
@@ -93,8 +95,18 @@
 #
 # Timeout and retry: an exhausted supervised deadline is a TRANSIENT attempt
 # result, so a timeout starts a retry in a fresh attempt directory while the
-# budget lasts. `--attempts` is the whole budget (default two) — the transient
-# retry and the two fallbacks (Claude login-to-env-credential, Muse
+# budget lasts. So does a clean exit with an empty final message from a provider
+# that had streamed progress first (only Codex streams, as `liveProgress:true`):
+# it was working when it stopped, which looks like load rather than a
+# deterministic empty answer. Progress here means a work event — a top-level
+# `item.*` event (`item.started`/`item.updated`/`item.completed`) in the
+# `--json` stream — and not the `thread.started`/`turn.started` lines Codex
+# writes on launch before the model has done anything, nor turn-end or error
+# events. An empty reply with no work event shown is still a plain, unretried
+# `forfeited`, and an empty reply that exhausts the budget stays `forfeited`
+# rather than becoming `failed`. `--attempts` is the whole
+# budget (default two) — the transient and empty-reply retries, the verdict
+# restate request, and the two fallbacks (Claude login-to-env-credential, Muse
 # preferred-to-floor model) are alternative routes through it, never additive —
 # and a final attempt that also exhausts its deadline stays
 # `timeout`: that is the most specific terminal class the vocabulary has for
@@ -105,15 +117,33 @@
 # once. It is not a retry of a failure but the same review relaunched on the
 # credential or model the account does have, and without it a single-attempt
 # Muse run on a plan lacking the preferred model could never review at all. The
-# attempt after that fallback is the last.
+# attempt after that fallback is the last. The restate request gets no such
+# exception: it runs only when the budget has an attempt left.
 #
-# EVERY route into a further attempt shares ONE precondition: the
-# finished attempt's OWN reap must CONFIRM its process tree is gone. Where it
-# could not, no further attempt runs, because starting one beside a provider
-# process known to be live is the single way this budget could put two peer
-# reviews on the machine at once, and a fresh attempt directory isolates
-# artifacts, not processes. A suppressed run keeps the outcome its last attempt
-# earned (`failed`, `timeout`, `unavailable`), counts only the attempts it made,
+# Recovering a verdict: when an attempt exits 0 with a non-empty, well-formed
+# review that carries no VERDICT line the helper recognizes, and the budget has
+# an attempt left, the helper asks the SAME peer (same model, effort and
+# credential) once, in a fresh attempt directory, to restate the verdict that
+# review reached. The request hands the peer the review's own text and asks for
+# a single `VERDICT: PASS` or `VERDICT: ISSUES` line, or `VERDICT: NONE` when the
+# review reached no verdict; it runs under min(--timeout, 120s), because
+# answering it needs no review work. The reply goes through the same
+# detect_verdict as a review, so a verdict counts ONLY when the reply itself
+# carries a recognized VERDICT line: nothing is inferred from either text. A
+# recovered verdict makes the run `passed` or `issues` with
+# `verdictRestated:true`; any other reply, or a restate attempt that fails, times
+# out or is unavailable, leaves the review's `forfeited` result, its `reason`
+# saying why. Either way the restate is the run's last attempt — it is never
+# retried and starts no fallback — and the review stays the attempt of record.
+#
+# EVERY route into a further attempt, the restate request included, shares ONE
+# precondition: the finished attempt's OWN reap must CONFIRM its process tree is
+# gone. Where it could not, no further attempt runs, because starting one beside
+# a provider process known to be live is the single way this budget could put
+# two peer reviews on the machine at once, and a fresh attempt directory
+# isolates artifacts, not processes. A suppressed run keeps the outcome its last
+# attempt earned (`failed`, `timeout`, `unavailable`, `forfeited`), counts only
+# the attempts it made,
 # and its `reason` states the suppression instead of claiming a retry or a reap
 # that did not happen. The Claude fallback is the costly one — a run that might have
 # authenticated on the env credential ends `unavailable` — so its reason states
@@ -136,19 +166,27 @@
 # `--timeout 900` fits no such cap at any attempt count: it is for callers that
 # wait without one. At `--attempts 1` add the refused launch that precedes a
 # fallback; providers refuse a credential or a model within seconds, but nothing
-# bounds that launch below the timeout.
+# bounds that launch below the timeout. The restate request changes none of
+# this: it is one of the counted attempts and runs under min(--timeout, 120s),
+# so it fits inside the per-attempt term, and it is never taken beyond the
+# budget.
 #
 # Result contract (schema powbox.peer-review-run/v1): the FINAL line of stdout
 # is a single JSON object:
 #   { schema, provider, outcome, verdict, elapsedSeconds, exitStatus, attempts,
 #     retried, liveProgress, model, effort, artifactDir, reviewFile, proseFile,
-#     reason }
+#     verdictRestated, restateFile, reason }
 #   outcome  ∈ passed | issues | unavailable | timeout | forfeited | failed
 #   verdict  ∈ pass | issues | none   (normalized from the peer's final message)
 #   elapsedSeconds  total wall time across ALL attempts — a retried run reports
 #               the sum, never the final attempt alone.
 #   exitStatus  the provider exit code, or null when unknown (missing binary /
-#               killed on timeout).
+#               killed on timeout). After a restate request, the review's.
+#   attempts / retried  every launch the run made, a restate request included
+#               (it sets `retried` as a fallback does).
+#   artifactDir the final attempt's directory — except after a restate request,
+#               where it stays the REVIEW's attempt directory, so reviewFile and
+#               proseFile are still <artifactDir>/review.txt.
 #   model / effort  the strength the peer ACTUALLY ran at, or null where the
 #               knob was not applied — an unset --model for codex, or an
 #               installed CLI whose probe shows no `--effort` support. These
@@ -180,8 +218,8 @@
 #               debugging; review.txt is an additional consumption surface, not a
 #               replacement for them.
 #   proseFile   the same <artifactDir>/review.txt, written and verified the same
-#               way, whenever the final attempt exited 0 with a non-empty,
-#               well-formed final message: equal to reviewFile for
+#               way, whenever the review attempt of record exited 0 with a
+#               non-empty, well-formed final message: equal to reviewFile for
 #               `passed`/`issues`, and ALSO set for a `forfeited` review whose
 #               verdict could not be read because it carries no VERDICT line the
 #               helper recognizes (see "Writing the prompt" below). It is null
@@ -199,6 +237,17 @@
 #               exit below, which now covers this file as well: a verdict-less
 #               review whose review.txt cannot be produced exits 70 where it used
 #               to report `forfeited`.
+#   verdictRestated  true only when the verdict came from the restate request
+#               (see "Recovering a verdict"), false otherwise. The review is
+#               still in reviewFile/proseFile; only the verdict is the reply's.
+#   restateFile the restate reply as plain text (<its attempt dir>/review.txt,
+#               written and verified like review.txt, so it too fails closed at
+#               exit 70) whenever a restate request got a non-empty, well-formed
+#               reply, whether or not that reply carried a verdict; null when no
+#               restate was made or it produced no such reply. Both keys, like
+#               the empty-reply retry and its reasons, are additive within v1:
+#               a caller written before them still reads a passed/issues result
+#               with a non-null reviewFile, now also for a recovered verdict.
 # The helper NEVER reports success because an output file is absent or empty.
 # It exits 0 for any produced outcome (the outcome is a non-blocking signal for
 # the caller to weigh) EXCEPT one whose review.txt (reviewFile or proseFile) could
@@ -250,8 +299,9 @@
 # bare `VERDICT: PASS` or `VERDICT: ISSUES` line: the verdict is read only from
 # a VERDICT line (those two values or a recognized alias such as `APPROVED`),
 # never inferred from the prose, so a review without one reports
-# `verdict: none` and `outcome: forfeited` rather than a pass or issues outcome.
-# Its prose is still kept, in proseFile.
+# `verdict: none` and `outcome: forfeited` rather than a pass or issues outcome
+# — unless the restate request recovers the verdict from the peer itself. Its
+# prose is kept, in proseFile, either way.
 #
 # This helper SUPPLEMENTS but does not replace a fresh reviewer subagent gate,
 # and no peer outcome is required for publication.
@@ -268,7 +318,7 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,257p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,307p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
@@ -1707,6 +1757,15 @@ forward_tick() {
 	FWD_LINES="$total"
 }
 
+# True when the provider's --json stdout holds at least one work event (a
+# top-level `item.*` event). Codex writes `thread.started` and `turn.started`
+# as soon as it launches, so a mere line count would call every live run
+# "progress"; see the "Timeout and retry" header.
+streamed_work_events() { # <provider stdout>
+	jq -Re 'fromjson? | objects | .type | strings | select(startswith("item."))' \
+		"$1" >/dev/null 2>&1
+}
+
 # --- classification helpers --------------------------------------------------
 # An unavailable peer: missing binary, no/expired login, or exhausted usage.
 # These are NON-transient — retrying wastes quota — so they short-circuit retry.
@@ -1959,6 +2018,44 @@ write_review_file() {
 	PROSE_FILE="$f"
 }
 
+# --- the verdict restate request ----------------------------------------------
+# What the next attempt is for (`review`, or `restate`: asking the same peer once
+# to restate the verdict of a review it already wrote), the deadline it runs
+# under, and for a restate the review.txt it restates.
+ATT_PURPOSE=review
+ATT_TIMEOUT="$TIMEOUT"
+RESTATE_SOURCE=""
+# A restate answers a short prompt from text it is handed, so it is given far
+# less time than a review; 120s still leaves a high-effort model under load room
+# to answer. Never more than --timeout, so the restate stays inside the
+# per-attempt term of the wait budget the header documents.
+readonly RESTATE_TIMEOUT_CAP=120
+
+# write_restate_prompt <attempt_dir> <review_file> — the restate request: the
+# review's own text between markers, and the one line wanted back. It offers
+# `VERDICT: NONE` so a review that reached no conclusion is not pushed into
+# choosing one; detect_verdict reads that as no verdict. The VERDICT tokens sit
+# mid-sentence, never at the start of a line, so a peer that merely echoes this
+# request back yields no verdict rather than the ISSUES one a bare line would.
+write_restate_prompt() {
+	local dir="$1" review="$2"
+	{
+		printf '%s\n' \
+			'Below is a code review you wrote, between the BEGIN REVIEW and END REVIEW lines. It does not end with a verdict line in the required form.' \
+			'' \
+			'Do not review the change again, and do not run commands or read files: answer from the review text alone.' \
+			'' \
+			'Reply with exactly one line and nothing else, stating the verdict the review reached: either VERDICT: PASS or VERDICT: ISSUES, or VERDICT: NONE if the review reached no verdict.' \
+			'' \
+			'BEGIN REVIEW'
+		cat -- "$review" || return 1
+		printf '\n%s\n' \
+			'END REVIEW' \
+			'' \
+			'Reply now with that single VERDICT line.'
+	} >"$dir/prompt.txt"
+}
+
 # --- a single attempt --------------------------------------------------------
 # Sets: ATTEMPT_DIR ATT_OUTCOME ATT_VERDICT ATT_EXIT ATT_ELAPSED ATT_REASON
 #       ATT_TRANSIENT (1 when the failure is retryable)
@@ -1987,6 +2084,9 @@ run_attempt() {
 	# Set when Muse refused the requested MODEL for this account; read by the
 	# muse-model-fallback retry route below.
 	ATT_MODEL_DENIED=0
+	# Set when a live-progress provider streamed at least one work event and then
+	# exited 0 with an empty final message; read by the empty-reply retry route.
+	ATT_EMPTY_AFTER_PROGRESS=0
 
 	ATTEMPT_DIR="$(mktemp -d "${SESSION_DIR}/peer-review-${PROVIDER}-XXXXXX")" ||
 		die_usage "cannot create an attempt directory under '$SESSION_DIR'"
@@ -1997,7 +2097,18 @@ run_attempt() {
 	: >"$err"
 
 	# Literal prompt: copied in, then fed on stdin. Never on argv, never eval'd.
-	cp -- "$PROMPT_FILE" "$dir/prompt.txt"
+	# A restate attempt is fed the restate request built from the review instead.
+	if [ "$ATT_PURPOSE" = restate ]; then
+		if ! write_restate_prompt "$dir" "$RESTATE_SOURCE"; then
+			ATT_OUTCOME=failed
+			ATT_ELAPSED=0
+			ATT_REASON="the restate request could not be written to '$dir/prompt.txt'"
+			write_meta "$dir" "$attempt_no" "failed-restate-prompt"
+			return 0
+		fi
+	else
+		cp -- "$PROMPT_FILE" "$dir/prompt.txt"
+	fi
 
 	# Preflight: a missing peer binary is an unavailable outcome, not a crash.
 	if ! command -v "$PEER_BIN" >/dev/null 2>&1; then
@@ -2134,7 +2245,7 @@ run_attempt() {
 		forward_tick "$out"
 		capture_descendants "$child"
 		end=$(date +%s.%N)
-		if awk -v a="$end" -v b="$start" -v t="$TIMEOUT" 'BEGIN{exit !((a-b)>t)}'; then
+		if awk -v a="$end" -v b="$start" -v t="$ATT_TIMEOUT" 'BEGIN{exit !((a-b)>t)}'; then
 			timed_out=1
 			break
 		fi
@@ -2189,12 +2300,12 @@ run_attempt() {
 		# to recognize in a human-readable reason after the fact.
 		ATT_TRANSIENT=1
 		if [ "$ATT_REAP_CONFIRMED" = 1 ]; then
-			ATT_REASON="provider exceeded the ${TIMEOUT}s timeout and its process group was reaped"
+			ATT_REASON="provider exceeded the ${ATT_TIMEOUT}s timeout and its process group was reaped"
 		else
 			# A survivor and a clean reap cannot both be true. State the un-reaped
 			# group instead of asserting the reap and letting the REAP_WARN
 			# annotation contradict it in the same sentence.
-			ATT_REASON="provider exceeded the ${TIMEOUT}s timeout and its process group could not be confirmed reaped"
+			ATT_REASON="provider exceeded the ${ATT_TIMEOUT}s timeout and its process group could not be confirmed reaped"
 		fi
 		write_meta "$dir" "$attempt_no" "timeout"
 		return 0
@@ -2276,6 +2387,17 @@ run_attempt() {
 		# Ran, exited 0, but delivered no usable message: the peer forfeited a
 		# verdict. NEVER a pass on empty output.
 		ATT_OUTCOME=forfeited
+		if [ "$LIVE" = 1 ] && streamed_work_events "$out"; then
+			# It streamed work events first, so it was working when it stopped: that
+			# looks like a provider that gave out under load, not a deterministic
+			# empty answer, and the retry routing treats it as retryable. A buffered
+			# provider shows no progress to tell the two apart, so its empty reply
+			# keeps the plain, unretried forfeit below.
+			ATT_EMPTY_AFTER_PROGRESS=1
+			ATT_REASON="provider streamed progress, then exited 0 with an empty final message"
+			write_meta "$dir" "$attempt_no" "forfeited-empty-after-progress"
+			return 0
+		fi
 		ATT_REASON="provider exited 0 with an empty final message"
 		write_meta "$dir" "$attempt_no" "forfeited-empty"
 		return 0
@@ -2314,10 +2436,11 @@ write_meta() {
 		--arg provider "$PROVIDER" \
 		--arg worktree "$WORKTREE" \
 		--arg base "$BASE" \
-		--arg timeout "$TIMEOUT" \
+		--arg timeout "$ATT_TIMEOUT" \
 		--arg attempt "$attempt_no" \
 		--arg phase "$phase" \
-		'{provider:$provider,worktree:$worktree,base:$base,timeoutSeconds:($timeout|tonumber),attempt:($attempt|tonumber),phase:$phase}' \
+		--arg purpose "$ATT_PURPOSE" \
+		'{provider:$provider,worktree:$worktree,base:$base,timeoutSeconds:($timeout|tonumber),attempt:($attempt|tonumber),purpose:$purpose,phase:$phase}' \
 		>"$dir/meta.json" 2>/dev/null || true
 }
 
@@ -2375,6 +2498,11 @@ TRANSIENT_ATTEMPTS=0
 TIMEOUT_ATTEMPTS=0
 # The route the latest attempt was launched by; empty for attempt one.
 LAST_ROUTE=""
+# Whether the verdict came from the restate request rather than the review, and
+# the restate reply's own review.txt (set whenever that reply was non-empty and
+# well-formed, recovered or not).
+VERDICT_RESTATED=false
+RESTATE_FILE=""
 
 # The budget spelled as the reasons spell it. Two keeps its words because that
 # is the default every existing caller reads.
@@ -2396,6 +2524,38 @@ while :; do
 	if [ "$ATTEMPTS" -gt 1 ]; then
 		RETRIED=true
 	fi
+
+	# A restate attempt ends the run whatever it returned: it is never retried
+	# and starts no fallback, so the run costs at most the one extra launch. The
+	# review stays the attempt of record — artifactDir, proseFile and exitStatus
+	# are the review's — and the reply only ever supplies the verdict, and only
+	# when detect_verdict read one in the reply itself.
+	if [ "$ATT_PURPOSE" = restate ]; then
+		RESTATE_FILE="$PROSE_FILE"
+		case "$ATT_OUTCOME" in
+		passed | issues)
+			VERDICT_RESTATED=true
+			REVIEW_FILE="$REVIEW_PROSE"
+			ATT_REASON="provider exited 0 but its review carried no recognizable VERDICT token; asked once to restate its verdict, it replied with an explicit ${ATT_VERDICT} verdict (the review is in proseFile, the reply in restateFile; no verdict was inferred from the review prose)"
+			;;
+		*)
+			if [ "$ATT_OUTCOME" = forfeited ] && [ -n "$RESTATE_FILE" ]; then
+				RESTATE_WHY="its reply carried no recognizable VERDICT token either (the reply is kept in restateFile)"
+			else
+				RESTATE_WHY="the restate attempt ended ${ATT_OUTCOME}: ${ATT_REASON%; retrying}"
+			fi
+			ATT_OUTCOME=forfeited
+			ATT_VERDICT=none
+			REVIEW_FILE=""
+			ATT_REASON="${REVIEW_REASON}; a one-time request to restate its verdict recovered none, because ${RESTATE_WHY}"
+			;;
+		esac
+		ATTEMPT_DIR="$REVIEW_ATTEMPT_DIR"
+		PROSE_FILE="$REVIEW_PROSE"
+		ATT_EXIT="$REVIEW_EXIT"
+		break
+	fi
+
 	if [ "$ATT_TRANSIENT" = 1 ]; then
 		TRANSIENT_ATTEMPTS=$((TRANSIENT_ATTEMPTS + 1))
 		if [ "$ATT_OUTCOME" = timeout ]; then
@@ -2428,6 +2588,14 @@ while :; do
 		RETRY_ROUTE=timeout
 	elif [ "$ATT_TRANSIENT" = 1 ]; then
 		RETRY_ROUTE=transient
+	elif [ "$ATT_EMPTY_AFTER_PROGRESS" = 1 ]; then
+		# Kept off ATT_TRANSIENT on purpose: the reasons below that count
+		# "failed" and "timed out" attempts must not count an empty reply as one.
+		RETRY_ROUTE=empty-reply
+	elif [ "$ATT_OUTCOME" = forfeited ] && [ -n "$PROSE_FILE" ]; then
+		# A review whose verdict could not be read: ask the same peer once to
+		# restate it.
+		RETRY_ROUTE=restate
 	fi
 	if [ -z "$RETRY_ROUTE" ]; then
 		break
@@ -2495,6 +2663,18 @@ while :; do
 				fi
 			fi
 			;;
+		empty-reply)
+			if [ "$ATTEMPTS" = 1 ]; then
+				ATT_REASON="${ATT_REASON}; not retried (--attempts 1)"
+			else
+				ATT_REASON="${ATT_REASON} on the final attempt; retry exhausted, ${CAP_PHRASE} reached"
+			fi
+			;;
+		restate)
+			# No --attempts 1 exception, unlike the fallbacks: a restate launched
+			# beyond the budget would sit outside the documented wait arithmetic.
+			ATT_REASON="${ATT_REASON}; no attempt was left in the ${CAP_PHRASE} to ask the peer to restate its verdict"
+			;;
 		esac
 		break
 	fi
@@ -2538,6 +2718,14 @@ while :; do
 			printf '{"event":"note","provider":"muse","message":"model fallback suppressed; the refused attempt process tree could not be confirmed reaped"}\n' >&2
 			ATT_REASON="${ATT_REASON}; the fallback to '${MUSE_MODEL_FALLBACK}' was suppressed because reaping could not confirm that attempt's process tree was gone, so that model was never tried"
 			;;
+		empty-reply)
+			printf '{"event":"note","provider":"%s","message":"empty-reply retry suppressed; the attempt process tree could not be confirmed reaped"}\n' "$PROVIDER" >&2
+			ATT_REASON="${ATT_REASON}; the retry was suppressed because reaping could not confirm that attempt's process tree was gone"
+			;;
+		restate)
+			printf '{"event":"note","provider":"%s","message":"verdict restate request suppressed; the review attempt process tree could not be confirmed reaped"}\n' "$PROVIDER" >&2
+			ATT_REASON="${ATT_REASON}; the request to restate its verdict was suppressed because reaping could not confirm that attempt's process tree was gone"
+			;;
 		esac
 		break
 	fi
@@ -2556,6 +2744,23 @@ while :; do
 		# neither credential authenticated and we give up.
 		printf '{"event":"note","provider":"claude","message":"login peer unavailable; retrying with the env-credential fallback (ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_OAUTH_TOKEN)"}\n' >&2
 		CLAUDE_AUTH_MODE=key
+		;;
+	restate)
+		printf '{"event":"note","provider":"%s","message":"review carried no recognizable VERDICT line; asking the peer once to restate its verdict"}\n' "$PROVIDER" >&2
+		REVIEW_ATTEMPT_DIR="$ATTEMPT_DIR"
+		REVIEW_PROSE="$PROSE_FILE"
+		REVIEW_EXIT="$ATT_EXIT"
+		REVIEW_REASON="$ATT_REASON"
+		RESTATE_SOURCE="$PROSE_FILE"
+		ATT_PURPOSE=restate
+		ATT_TIMEOUT="$(awk -v t="$TIMEOUT" -v c="$RESTATE_TIMEOUT_CAP" 'BEGIN{print (t < c) ? t : c}')"
+		;;
+	empty-reply)
+		if [ "$MAX_ATTEMPTS" = 2 ]; then
+			printf '{"event":"note","provider":"%s","message":"empty final message after streamed progress; retrying once"}\n' "$PROVIDER" >&2
+		else
+			printf '{"event":"note","provider":"%s","message":"empty final message after streamed progress; retrying (attempt %d of %d)"}\n' "$PROVIDER" "$((ATTEMPTS + 1))" "$MAX_ATTEMPTS" >&2
+		fi
 		;;
 	*)
 		if [ "$MAX_ATTEMPTS" = 2 ]; then
@@ -2596,6 +2801,8 @@ review_json=null
 [ -n "$REVIEW_FILE" ] && review_json="$(jq -n --arg r "$REVIEW_FILE" '$r')"
 prose_json=null
 [ -n "$PROSE_FILE" ] && prose_json="$(jq -n --arg r "$PROSE_FILE" '$r')"
+restate_json=null
+[ -n "$RESTATE_FILE" ] && restate_json="$(jq -n --arg r "$RESTATE_FILE" '$r')"
 
 # Emitting this single JSON object IS the helper's contract with the caller — if
 # jq cannot produce it, the run has no parseable result, so fail as an OPERATIONAL
@@ -2617,8 +2824,10 @@ if ! jq -nc \
 	--arg artifactDir "$ATTEMPT_DIR" \
 	--argjson reviewFile "$review_json" \
 	--argjson proseFile "$prose_json" \
+	--argjson verdictRestated "$VERDICT_RESTATED" \
+	--argjson restateFile "$restate_json" \
 	--arg reason "$ATT_REASON" \
-	'{schema:$schema,provider:$provider,outcome:$outcome,verdict:$verdict,elapsedSeconds:$elapsed,exitStatus:$exitStatus,attempts:$attempts,retried:$retried,liveProgress:$liveProgress,model:$model,effort:$effort,artifactDir:$artifactDir,reviewFile:$reviewFile,proseFile:$proseFile,reason:$reason}'; then
+	'{schema:$schema,provider:$provider,outcome:$outcome,verdict:$verdict,elapsedSeconds:$elapsed,exitStatus:$exitStatus,attempts:$attempts,retried:$retried,liveProgress:$liveProgress,model:$model,effort:$effort,artifactDir:$artifactDir,reviewFile:$reviewFile,proseFile:$proseFile,verdictRestated:$verdictRestated,restateFile:$restateFile,reason:$reason}'; then
 	echo "peer-review-run: internal error — could not emit the result JSON" >&2
 	exit 70
 fi

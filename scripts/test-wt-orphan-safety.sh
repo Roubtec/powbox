@@ -2742,6 +2742,208 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Integration: wt-remove refuses a worktree whose detached HEAD, or a ref under
+# its own refs/worktree/, is the only way to a commit (task 095). Both live in the
+# worktree's admin dir and go with it, and a clean tree passes every check above.
+# ---------------------------------------------------------------------------
+
+# stranded_repo <name> [<git init flag>...] -> echoes ROOT, holding worktree `st`
+# detached at main, with a bare `origin` that has main.
+stranded_repo() {
+	local name="$1" root bare
+	shift
+	root="$(make_repo "$name" "$@")"
+	bare="$WORK_ROOT/$name-origin.git"
+	git_quiet init -q --bare "$bare"
+	git_quiet -C "$root" remote add origin "$bare"
+	git_quiet -C "$root" push -q origin main >/dev/null 2>&1
+	git_quiet -C "$root" worktree add -q --detach "$root/.worktrees/$CONTAINER_NAME/st" main >/dev/null 2>&1
+	echo "$root"
+}
+
+# stranded_snapshot <root> — every ref, the worktree's own refs and HEAD, and the
+# registrations, so "nothing was changed" can be compared whole.
+stranded_snapshot() {
+	local gd="$1/.git/worktrees/st"
+	git -C "$1" for-each-ref --format='%(refname) %(objectname)'
+	git --git-dir="$gd" for-each-ref --format='%(refname) %(objectname)' refs/worktree/ 2>&1
+	git --git-dir="$gd" rev-parse HEAD
+	git -C "$1" worktree list --porcelain
+	git --git-dir="$gd" --work-tree="$1/.worktrees/$CONTAINER_NAME/st" status --porcelain
+}
+
+# stranded_must_refuse <root> <phrase>... — echo `miss` fragments unless wt-remove
+# refuses `st` WITH and WITHOUT --force, changes nothing, names every <phrase>,
+# and advises nothing destructive.
+stranded_must_refuse() {
+	local root="$1" wt="$1/.worktrees/$CONTAINER_NAME/st" err mode rc miss="" p text before
+	err="$WORK_ROOT/st-${root##*/}.err"
+	shift
+	before="$(stranded_snapshot "$root")"
+	for mode in plain force; do
+		rc=0
+		if [ "$mode" = plain ]; then
+			(cd "$root" && bash "$WT_REMOVE" st 2>"$err") || rc=$?
+		else
+			(cd "$root" && bash "$WT_REMOVE" st --force 2>"$err") || rc=$?
+		fi
+		text="$(cat "$err")"
+		[ "$rc" -ne 0 ] || miss="$miss $mode-REMOVED-ANYWAY"
+		[ -d "$wt" ] || miss="$miss $mode-worktree-gone"
+		[ "$(stranded_snapshot "$root")" = "$before" ] || miss="$miss $mode-state-changed"
+		[[ $text == *"nothing was changed"* ]] || miss="$miss $mode-no-nothing-changed"
+		[[ $text != *"uncommitted changes"* ]] || miss="$miss $mode-generic-uncommitted-message"
+		for p in "$@"; do
+			[[ $text == *"$p"* ]] || miss="$miss $mode-missing:[$p]"
+		done
+		miss="$miss$(destructive_advice "$err" "$wt" "$root" st)"
+	done
+	printf '%s' "$miss"
+}
+
+# --- detached HEAD at a commit nothing else contains -> refused ---------------
+RST1="$(stranded_repo rst-detached)"
+WST1="$RST1/.worktrees/$CONTAINER_NAME/st"
+echo stranded >"$WST1/seed.txt"
+git_quiet -C "$WST1" commit -qam stranded
+CST1="$(git -C "$WST1" rev-parse HEAD)"
+if [ -z "$(git -C "$WST1" status --porcelain)" ] && ! git -C "$WST1" symbolic-ref -q HEAD >/dev/null &&
+	[ -z "$(git -C "$RST1" for-each-ref --contains "$CST1")" ]; then
+	miss="$(stranded_must_refuse "$RST1" "HEAD (detached) at $CST1, which no branch, tag or remote-tracking ref contains" "branch keep-${CST1:0:12} $CST1")"
+	if [ -z "$miss" ]; then
+		ok "wt-remove refuses a clean detached worktree whose HEAD is the only way to its commit, naming the commit"
+	else
+		no "wt-remove stranded detached-HEAD refusal inadequate:$miss ($(cat "$WORK_ROOT/st-rst-detached.err"))"
+	fi
+else
+	no "precondition: the stranded detached fixture should be clean, detached, at a commit no ref contains"
+fi
+
+# --- the same with the branch deleted after detaching (the 2026-11-28 repro) --
+RST2="$(stranded_repo rst-deleted-branch)"
+WST2="$RST2/.worktrees/$CONTAINER_NAME/st"
+git_quiet -C "$WST2" switch -q -c st-b
+echo stranded >"$WST2/seed.txt"
+git_quiet -C "$WST2" commit -qam stranded
+git_quiet -C "$WST2" checkout -q --detach
+git_quiet -C "$RST2" branch -q -D st-b
+CST2="$(git -C "$WST2" rev-parse HEAD)"
+miss="$(stranded_must_refuse "$RST2" "HEAD (detached) at $CST2")"
+if [ -z "$miss" ]; then
+	ok "wt-remove refuses a detached worktree whose branch was deleted after detaching"
+else
+	no "wt-remove stranded detach-then-delete refusal inadequate:$miss"
+fi
+
+# --- refs/worktree/<name> at a commit nothing else contains, HEAD on a branch --
+for st_fmt in files ${REFTABLE_OK:+reftable}; do
+	st_flags=()
+	[ "$st_fmt" = files ] || st_flags=(--ref-format=reftable)
+	rst="$(stranded_repo "rst-wtref-$st_fmt" "${st_flags[@]}")"
+	wst="$rst/.worktrees/$CONTAINER_NAME/st"
+	git_quiet -C "$wst" switch -q -c st-b
+	cst="$(git_quiet -C "$wst" commit-tree -m aside 'HEAD^{tree}' -p HEAD)"
+	git_quiet -C "$wst" update-ref refs/worktree/keep "$cst"
+	if [ "$(git --git-dir="$rst/.git/worktrees/st" rev-parse refs/worktree/keep)" = "$cst" ] &&
+		! git -C "$rst" rev-parse -q --verify refs/worktree/keep >/dev/null; then
+		miss="$(stranded_must_refuse "$rst" "refs/worktree/keep at $cst, which no branch, tag or remote-tracking ref contains")"
+		if [ -z "$miss" ]; then
+			ok "wt-remove refuses a clean worktree whose refs/worktree/keep is the only way to a commit ($st_fmt)"
+		else
+			no "wt-remove stranded refs/worktree refusal inadequate ($st_fmt):$miss"
+		fi
+	else
+		no "precondition: refs/worktree/keep should be per-worktree ($st_fmt)"
+	fi
+done
+[ -n "$REFTABLE_OK" ] || skip "stranded refs/worktree/ ref under reftable (this git cannot create a reftable repo)"
+
+# --- an unreadable ref under refs/worktree/ is not proof -> refused ------------
+RST3="$(stranded_repo rst-brokenref)"
+mkdir -p "$RST3/.git/worktrees/st/refs/worktree"
+echo garbage >"$RST3/.git/worktrees/st/refs/worktree/bad"
+miss="$(stranded_must_refuse "$RST3" "not every ref under refs/worktree/")"
+if [ -z "$miss" ]; then
+	ok "wt-remove refuses a detached worktree with a ref under refs/worktree/ it cannot read"
+else
+	no "wt-remove unreadable refs/worktree refusal inadequate:$miss"
+fi
+
+# --- the landmine: a worktree that lost its `.git` pointer resolves upward into
+# the enclosing checkout, which is on a branch, so `git -C <wt>` would see no
+# detached HEAD at all ------------------------------------------------------
+RST5="$(stranded_repo rst-nopointer)"
+WST5="$RST5/.worktrees/$CONTAINER_NAME/st"
+echo stranded >"$WST5/seed.txt"
+git_quiet -C "$WST5" commit -qam stranded
+CST5="$(git -C "$WST5" rev-parse HEAD)"
+rm -f "$WST5/.git"
+if git -C "$WST5" symbolic-ref -q HEAD >/dev/null; then
+	miss="$(stranded_must_refuse "$RST5" "HEAD (detached) at $CST5")"
+	if [ -z "$miss" ]; then
+		ok "wt-remove refuses a stranded detached worktree that lost its .git pointer (read through its own admin dir)"
+	else
+		no "wt-remove stranded lost-pointer refusal inadequate:$miss ($(cat "$WORK_ROOT/st-rst-nopointer.err"))"
+	fi
+else
+	no "precondition: without its .git pointer the worktree should resolve to the enclosing checkout's branch"
+fi
+
+# --- uncommitted changes still get today's message, not the stranded one ------
+RST4="$(stranded_repo rst-dirty)"
+WST4="$RST4/.worktrees/$CONTAINER_NAME/st"
+echo stranded >"$WST4/seed.txt"
+git_quiet -C "$WST4" commit -qam stranded
+echo dirty >"$WST4/UNSAVED.txt"
+rc=0
+(cd "$RST4" && bash "$WT_REMOVE" st 2>"$WORK_ROOT/rst-dirty.err") || rc=$?
+if [ "$rc" -ne 0 ] && [ -e "$WST4/UNSAVED.txt" ] && grep -qF "uncommitted changes" "$WORK_ROOT/rst-dirty.err" &&
+	! grep -qF "no branch, tag or remote-tracking ref" "$WORK_ROOT/rst-dirty.err"; then
+	ok "a dirty stranded detached worktree is still refused as uncommitted changes"
+else
+	no "a dirty stranded detached worktree got the wrong refusal (rc=$rc): $(cat "$WORK_ROOT/rst-dirty.err")"
+fi
+
+# --- detached at a reachable commit -> removed, naming the commit -------------
+# The commit is contained by main, by a tag only, or by a remote-tracking ref
+# only; a refs/worktree/ ref at it is no reason to refuse either.
+for st_how in main tag remote; do
+	rst="$(stranded_repo "rst-reach-$st_how")"
+	wst="$rst/.worktrees/$CONTAINER_NAME/st"
+	want=main
+	if [ "$st_how" != main ]; then
+		echo reach >"$wst/seed.txt"
+		git_quiet -C "$wst" commit -qam reach
+		case "$st_how" in
+		tag)
+			git_quiet -C "$wst" tag reach-tag
+			want=reach-tag
+			;;
+		remote)
+			git_quiet -C "$wst" push -q origin HEAD:refs/heads/side >/dev/null 2>&1
+			git_quiet -C "$rst" fetch -q origin >/dev/null 2>&1
+			want=origin/side
+			;;
+		esac
+	fi
+	cst="$(git -C "$wst" rev-parse HEAD)"
+	git_quiet -C "$wst" update-ref refs/worktree/keep "$cst"
+	rc=0
+	(cd "$rst" && bash "$WT_REMOVE" st 2>"$WORK_ROOT/rst-reach.err") || rc=$?
+	text="$(cat "$WORK_ROOT/rst-reach.err")"
+	miss=""
+	[ "$rc" -eq 0 ] || miss="$miss exit-$rc"
+	[ ! -e "$wst" ] || miss="$miss worktree-kept"
+	[[ $text == *"detached at $cst, which $want contains"* ]] || miss="$miss commit-not-named"
+	[[ $text != *"branch kept"* ]] || miss="$miss claims-branch-kept"
+	if [ -z "$miss" ]; then
+		ok "wt-remove removes a worktree detached at a commit $want contains, naming the commit ($st_how)"
+	else
+		no "wt-remove reachable detached removal wrong ($st_how):$miss ($text)"
+	fi
+done
+
+# ---------------------------------------------------------------------------
 # Integration: wt-enter names the PRIMARY checkout when it is what blocks the
 # branch (a human or peer agent switched the shared main working tree onto it).
 # The error must identify the main checkout, flag that it is shared, and point

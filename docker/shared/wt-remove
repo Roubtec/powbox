@@ -146,9 +146,13 @@ remove_lint_cache() {
 # left behind: it lives outside the worktree, may hold durable data, and
 # pg-dev-up exists only in the `full` layer set (see wt_pg_clusters). Removing
 # one automatically would break this script's promise never to destroy work.
+# `list` gives a scope one row per data directory, so a scope that left RAM
+# data behind when it moved to another directory has two rows under one key;
+# they are folded into one note per key, as one `destroy` removes them all.
 report_pg_clusters() {
-	local row state storage
-	local -a f
+	local row state storage key
+	local -a f keys=()
+	local -A desc=() count=()
 	while IFS= read -r row; do
 		IFS=$'\t' read -r -a f <<<"$row"
 		case "${f[2]}" in
@@ -161,8 +165,23 @@ report_pg_clusters() {
 		disk) storage=", data on disk" ;;
 		*) storage="" ;;
 		esac
-		printf '%s\n' "wt-remove: note: pg-dev-up cluster ${f[1]} (${state}${storage}) that served the worktree at $(shq "$WT") is still there; 'pg-dev-up list' shows it and how to remove it" >&2
+		key="${f[1]}"
+		if [ -z "${count[$key]:-}" ]; then
+			keys+=("$key")
+			count[$key]=1
+			desc[$key]="${state}${storage}"
+		else
+			count[$key]=$((count[$key] + 1))
+			desc[$key]+="; ${state}${storage}"
+		fi
 	done < <(wt_pg_clusters_for "$WT")
+	for key in "${keys[@]}"; do
+		if [ "${count[$key]}" -eq 1 ]; then
+			printf '%s\n' "wt-remove: note: pg-dev-up cluster $key (${desc[$key]}) that served the worktree at $(shq "$WT") is still there; 'pg-dev-up list' shows it and how to remove it" >&2
+		else
+			printf '%s\n' "wt-remove: note: pg-dev-up cluster $key (${count[$key]} data directories: ${desc[$key]}) that served the worktree at $(shq "$WT") is still there; 'pg-dev-up list' shows them and the one command that removes them all" >&2
+		fi
+	done
 	return 0
 }
 

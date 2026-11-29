@@ -1753,7 +1753,21 @@ pg_major_copies=(
 	.powbox-layers.example
 	docs/architecture.md
 	docs/podman-shared-image-store.md
+	docs/rootless-podman.md
 )
+# Whole lines, as <file><TAB><line>, that record a past major on purpose (a
+# dated run-log row, a migration note) and so are not scanned. An edit to one
+# makes it a stray again.
+pg_major_history=(
+	"docs/rootless-podman.md	| 2. Persistent volume | **PASS** | postgres:16-alpine on \`probe-pgdata\`; reached over published \`127.0.0.1:5432\` from this container (got \`42\`); data survived \`rm -f\` + re-run (count \`1\`). Default-network \`-p\` works (rootlessport handler). |"
+	"docs/rootless-podman.md	dropped \`postgresql-contrib-16\` (its modules now ship inside \`postgresql-16\`);"
+)
+# pg_major_scan_text <file>: the file with its history lines blanked, so the
+# line numbers grep reports stay the file's own.
+pg_major_scan_text() {
+	awk -v f="$1" 'NR == FNR { t = index($0, "\t"); if (substr($0, 1, t - 1) == f) skip[substr($0, t + 1)] = 1; next }
+		{ print (($0 in skip) ? "" : $0) }' <(printf '%s\n' "${pg_major_history[@]}") "$ROOT_DIR/$1"
+}
 pg_major_mention='PostgreSQL\)? [0-9]+|postgres:[0-9]+|postgresql-(client-)?[0-9]+'
 if [ -z "$pg_major" ]; then
 	ko "PostgreSQL major: docker/layers/full/Dockerfile has no 'ARG PG_MAJOR=<number>' line"
@@ -1763,7 +1777,7 @@ else
 	for f in docker/layers/full/Dockerfile docker/layers/full/pg-dev-up "${pg_major_copies[@]}"; do
 		while IFS= read -r hit; do
 			[ "${hit##*[!0-9]}" = "$pg_major" ] || stray="${stray}${f}:${hit} "
-		done < <(grep -noE "$pg_major_mention" "$ROOT_DIR/$f" || true)
+		done < <(pg_major_scan_text "$f" | grep -noE "$pg_major_mention" || true)
 	done
 	for f in "${pg_major_copies[@]}"; do
 		grep -qE "(PostgreSQL\)? |postgres:)${pg_major}([^0-9]|\$)" "$ROOT_DIR/$f" || missing="${missing}${f} "

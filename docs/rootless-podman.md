@@ -189,13 +189,16 @@ since later independent steps still inform us. Clean up at the end.
 2. Persistent named volume (the DB-data use case)
    - `podman volume create probe-pgdata`
    - `podman run -d --name probe-pg -e POSTGRES_PASSWORD=secret \
-        -v probe-pgdata:/var/lib/postgresql/data -p 5432:5432 \
-        docker.io/library/postgres:16-alpine`
+        -v probe-pgdata:/var/lib/postgresql -p 5432:5432 \
+        docker.io/library/postgres:19-alpine`
+     (the curated tag the shared image store pre-caches; from 18 on, the image's
+     volume is `/var/lib/postgresql`, and its entrypoint refuses a mount at the
+     old `/var/lib/postgresql/data`)
    - Poll up to ~30s: `podman exec probe-pg pg_isready -U postgres` → "accepting connections".
    - Write data: `podman exec probe-pg psql -U postgres -c \
         "create table probe(x int); insert into probe values (42);"`
    - Reach it from THIS container over the published port (validates the loopback path
-     through the firewall; psql comes from postgresql-client-16, which the `full`
+     through the firewall; psql comes from postgresql-client-19, which the `full`
      layer set installs beside Podman):
      `PGPASSWORD=secret psql -h 127.0.0.1 -p 5432 -U postgres -d postgres \
         -tAc "select x from probe"`
@@ -209,7 +212,7 @@ since later independent steps still inform us. Clean up at the end.
    - Write /tmp/probe-compose/docker-compose.yml with two services on the default network:
        services:
          db:
-           image: docker.io/library/postgres:16-alpine
+           image: docker.io/library/postgres:19-alpine
            environment: { POSTGRES_PASSWORD: secret }
          adminer:
            image: docker.io/library/adminer

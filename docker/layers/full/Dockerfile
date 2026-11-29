@@ -3,7 +3,7 @@
 # .powbox-layers.example); scripts/build-image.{sh,ps1} then bake this file into
 # powbox-agent-layers:latest and build the agent image on it.
 #
-# It adds the language toolchains the lean base leaves out, PostgreSQL 16 with
+# It adds the language toolchains the lean base leaves out, PostgreSQL with
 # pg-dev-up, rootless Podman, and the headless browser stack (Chromium, Marp
 # CLI, Mermaid CLI, Playwright CLI) that the `browser` set installs too. Each
 # sits in its own delimited block below, so a copy can be trimmed by deleting a
@@ -301,24 +301,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------
-# PostgreSQL 16 and pg-dev-up
+# PostgreSQL and pg-dev-up
 # ---------------------------------------------------------------------------
-# Install PostgreSQL 16 (server + client) from the official PGDG apt repo so the
-# major version matches what projects pin (e.g. postgres:16.x) and avoids the
-# silent behavior drift Debian trixie's stock 17 would introduce. The contrib
+# Install the PostgreSQL server + client from the official PGDG apt repo, at the
+# newest major PGDG ships for trixie, the one new projects start on (Debian
+# trixie's own packages stay on 17). Move it forward when PGDG ships a new
+# major, and fix projects that assumed the old one afterwards. PG_MAJOR is the
+# one place the build names the major; pg-dev-up resolves the installed major
+# itself, and the copies that cannot derive it (the pre-cached postgres image
+# tag in seed-image-store.sh, the version probes in smoke-probes.txt, the agent
+# notes and reference, and the docs) are held to it by
+# scripts/test-layer-sets.sh, which names each copy that disagrees. The contrib
 # modules (pg_stat_statements, uuid-ossp, hstore, pgcrypto, …) ship inside the
-# `postgresql-16` package on PGDG trixie — there is no separate
-# `postgresql-contrib-16` anymore. No daemon is started at build or runtime; the
-# baked `pg-dev-up` helper stands up a throwaway loopback cluster on demand for
-# integration suites (prisma migrate, `test:db`, etc.) — see ./pg-dev-up.
+# `postgresql-<major>` package on PGDG trixie; there is no separate contrib
+# package. No daemon is started at build or runtime; the baked `pg-dev-up`
+# helper stands up a throwaway loopback cluster on demand for integration
+# suites (prisma migrate, `test:db`, etc.) — see ./pg-dev-up.
+ARG PG_MAJOR=19
 RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" \
     > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        postgresql-16 \
-        postgresql-client-16 \
+        "postgresql-${PG_MAJOR}" \
+        "postgresql-client-${PG_MAJOR}" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --chmod=755 pg-dev-up /usr/local/bin/pg-dev-up
@@ -483,7 +490,7 @@ ENV CHROME_NO_SANDBOX=true
 # `rm -rf /var/lib/apt/lists/*`, hence the `apt-get update` here.
 #
 # Version choice: the 10.0 LTS band (supported to 2028-11-14; 8.0's support
-# ends 2026-11-10), pinned only to major.minor (the postgresql-16 /
+# ends 2026-11-10), pinned only to major.minor (the PostgreSQL major /
 # mssql-tools18 precedent, NOT the sha256-pinned tarball treatment Go and OPA
 # need — this is a signed distro repo). It stays on the LTS band rather than
 # the newer STS one (11.0): projects pin the LTS major in CI

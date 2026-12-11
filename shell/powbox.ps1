@@ -393,6 +393,10 @@ function _Powbox-InvokeBuild {
         [switch]$NoCache,
         [object[]]$ExtraArgs = @()
     )
+    # A caller with no extra arguments forwards its own empty
+    # ValueFromRemainingArguments parameter, which binds as $null and replaces
+    # the @() default; $null.Count throws under a caller's Set-StrictMode.
+    if ($null -eq $ExtraArgs) { $ExtraArgs = @() }
     $buildParams = @{ Target = $Target }
     if ($ClaudeVersion) { $buildParams["ClaudeVersion"] = $ClaudeVersion }
     if ($CodexVersion)  { $buildParams["CodexVersion"] = $CodexVersion }

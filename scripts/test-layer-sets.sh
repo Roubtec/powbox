@@ -1261,6 +1261,15 @@ au_case() {
 		printf 'y\nn\n' | with_fakes "$st" env POWBOX_ROOT="$AU_ROOT" AU_TABLE="$st/table" AU_LOG="$log" \
 			pwsh -NoProfile -Command ". '$ROOT_DIR/shell/powbox.ps1'; agent-update $ps_args" >/dev/null 2>&1 || true
 		assert_eq "agent-update [$label]: PowerShell build" "$(cat "$log")" "$want"
+		# The same run from a session whose profile sets strict mode and a Stop
+		# error preference: a build with no extra arguments used to throw on
+		# $null.Count before reaching build.ps1. The run needs a baked image, or
+		# agent-image-info's Write-Error ends it first under Stop.
+		mkimage "$st" "$AGENT" powbox.claude.version=2.0.0 powbox.codex.version=0.50.0
+		: >"$log"
+		printf 'y\nn\n' | with_fakes "$st" env POWBOX_ROOT="$AU_ROOT" AU_TABLE="$st/table" AU_LOG="$log" \
+			pwsh -NoProfile -Command "Set-StrictMode -Version Latest; \$ErrorActionPreference = 'Stop'; . '$ROOT_DIR/shell/powbox.ps1'; agent-update $ps_args" >/dev/null 2>&1 || true
+		assert_eq "agent-update [$label]: PowerShell build under Set-StrictMode" "$(cat "$log")" "$want"
 	fi
 }
 

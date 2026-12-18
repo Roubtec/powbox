@@ -15,6 +15,11 @@ CODEX_VERSION="latest"
 # and only then to `none` — so a wrapper that never passes the flag (agent-update
 # from a shell holding stale functions, agent-full-rebuild) keeps the image's Muse.
 MUSE_FLAG=""
+# The Antigravity CLI (`agy`) is opt-in the same way: --agy-version, then
+# POWBOX_AGY_VERSION, then the image's own label, then `none`
+# (resolve_agy_version). No update check tracks it, so a newer release is
+# baked only when one of the first two names it.
+AGY_FLAG=""
 NO_CACHE=false
 PULL=false
 
@@ -31,6 +36,10 @@ while [ "$#" -gt 0 ]; do
 	--muse-version)
 		shift
 		MUSE_FLAG="${1:?missing value for --muse-version}"
+		;;
+	--agy-version)
+		shift
+		AGY_FLAG="${1:?missing value for --agy-version}"
 		;;
 	--no-cache)
 		NO_CACHE=true
@@ -85,6 +94,15 @@ if [ -z "$MUSE_FLAG" ] && [ -z "${POWBOX_MUSE_VERSION:-}" ] && [ "$MUSE_VERSION"
 	case "$TARGET" in
 	agent | all)
 		echo "Muse Code: keeping MUSE_VERSION=$MUSE_VERSION from $POWBOX_AGENT_TAG (pass --muse-version none to drop it)."
+		;;
+	esac
+fi
+
+AGY_VERSION="$(resolve_agy_version "$AGY_FLAG" "${POWBOX_AGY_VERSION:-}")"
+if [ -z "$AGY_FLAG" ] && [ -z "${POWBOX_AGY_VERSION:-}" ] && [ "$AGY_VERSION" != none ]; then
+	case "$TARGET" in
+	agent | all)
+		echo "Antigravity CLI: keeping AGY_VERSION=$AGY_VERSION from $POWBOX_AGENT_TAG (pass --agy-version none to drop it)."
 		;;
 	esac
 fi
@@ -329,6 +347,7 @@ run_bake() {
 		CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"
 		CODEX_VERSION="$CODEX_VERSION"
 		MUSE_VERSION="$MUSE_VERSION"
+		AGY_VERSION="$AGY_VERSION"
 		BASE_SOURCE_IMAGE="$BASE_SOURCE_IMAGE"
 		BASE_SOURCE_DIGEST="$BASE_SOURCE_DIGEST"
 		POWBOX_BASE_RECIPE_DIGEST="$POWBOX_BASE_RECIPE_DIGEST"

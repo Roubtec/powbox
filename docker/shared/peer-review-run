@@ -3,15 +3,16 @@
 #
 # A Claude-led workflow reviews with Codex, and a Codex-led workflow reviews
 # with Claude, through ONE command interface and ONE machine-readable result
-# contract. Either may also ask Muse Code, the optional third reviewer an image
-# carries only when it was built with it, through the same interface. The helper owns the mechanics that peer reviews previously required
+# contract. Either may also ask Muse Code or the Antigravity CLI (`agy`), the
+# optional reviewers an image carries only when it was built with them, through
+# the same interface. The helper owns the mechanics that peer reviews previously required
 # by hand: a private owner-only artifact directory, literal (never shell-eval'd)
 # prompt handling, read-only provider execution, process-group supervision with
 # a timeout, a bounded retry policy for transient failures, result parsing, and
 # process reaping on every exit path.
 #
 # Usage:
-#   peer-review-run --provider <claude|codex|muse> \
+#   peer-review-run --provider <claude|codex|muse|agy> \
 #                   --worktree <ABS_DIR> \
 #                   --prompt-file <FILE> \
 #                   --artifact-root <ABS_DIR> \
@@ -19,10 +20,14 @@
 #                   [--model <ID>] [--effort <LEVEL>]
 #
 #   --provider       claude | codex — the PEER that reviews (the opposite agent),
-#                    or muse — Muse Code, an optional extra reviewer for either.
+#                    or muse — Muse Code, an optional extra reviewer for either,
+#                    or agy — Google's Antigravity CLI, another optional one.
 #   --worktree       absolute path to the checkout the peer reviews (read-only).
 #   --prompt-file    file whose CONTENTS are the literal review prompt; fed to
 #                    the provider on stdin, never interpolated through a shell.
+#                    (agy reads no prompt from stdin or a file, so it alone is
+#                    given the prompt as one argv element, still never through
+#                    a shell; see "Antigravity specifics".)
 #   --artifact-root  absolute directory OUTSIDE the worktree under which a
 #                    per-invocation owner-only (0700) session dir is created, with
 #                    a fresh owner-only attempt dir per attempt nested inside it, so
@@ -71,6 +76,9 @@
 #                    attempt budget, so at the default two a run that took it
 #                    has no transient retry left. An explicit --model is used
 #                    as given, with no fallback.
+#                    For agy with no --model, none is named: the CLI's own
+#                    default applies (Gemini Neon on the plans that include it)
+#                    and the result reports `model:null`.
 #   --effort         reasoning effort: low | medium | high | xhigh | max
 #                    (`max` is not offered by codex). Default: high, for EVERY
 #                    provider.
@@ -290,9 +298,39 @@
 # an unreachable one is `unavailable` within seconds: Muse itself does not fail
 # on it, but retries its connections for many minutes on a cached catalog.
 #
+# Antigravity specifics. UNVERIFIED AGAINST A SIGNED-IN CLI: this adapter was
+# written from Google's documentation and from what a signed-out `agy` 1.6.0
+# does, because no subscription was available to run a review with. What was
+# observed on the real binary: `agy login --status` exits 1 when signed out; a
+# signed-out `agy --print` does not fail fast but waits 60 seconds for a sign-in
+# (which is why the adapter asks `login --status` first and answers
+# `unavailable` at once); `--print` takes its prompt only as its own value,
+# never from stdin; and `--settings` rejects an unknown key before anything
+# else, while accepting the file this adapter writes. What is documented but
+# not observed: the JSON result envelope, the model and effort flags' effect,
+# and that the permission rules below hold in a headless run.
+# Like Muse, agy has no enforced read-only mode. The adapter never passes
+# `--dangerously-skip-permissions`, so an action that would need approval is
+# refused (the CLI documents this as a soft denial in headless runs), and it
+# gives the run a settings file of its own that denies every file write, MCP
+# tool and URL, denies any command holding a shell metacharacter or an
+# `--output` option, pins the default (asking) execution mode, and allows only
+# a short list of read-only `git` subcommands, which is how the reviewer reads
+# the diff. That is a strong restraint rather than a sandbox, so the review
+# prompt should still say the checkout is shared. Two residuals are known: the
+# reviewed tree's own `.agents/` customizations (rules, hooks) are loaded by
+# the CLI, since it offers no switch that keeps them out of a headless run, and
+# the signed-in user's own `~/.gemini` rules reach the reviewer too. The prompt
+# rides on argv, which the kernel caps at 128 KiB for one argument, so a prompt
+# above 120000 bytes is `failed` before anything is launched: keep the diff out
+# of the prompt and let the reviewer read it with `git`. A `GEMINI_API_KEY` or
+# `AGY_ADC_AUTH=true` in the environment skips the sign-in preflight, since
+# `login --status` speaks only for the stored sign-in.
+#
 # Writing the prompt: assume the reviewer is offline. The codex read-only
 # sandbox has no network, the claude adapter gives the reviewer no shell or web
-# tool, and muse runs with its web tools disabled wherever its CLI offers that,
+# tool, muse runs with its web tools disabled wherever its CLI offers that, and
+# agy is denied every URL,
 # so a reviewer told to read a pull request's threads, a CI log or a linked
 # issue cannot be relied on to fetch it. Put whatever the review needs from the
 # network into the prompt file itself. Ask the reviewer to end its answer with a
@@ -318,12 +356,12 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,307p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,345p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
 	echo "peer-review-run: $*" >&2
-	echo "Try: peer-review-run --provider <claude|codex|muse> --worktree <dir> --prompt-file <file> --artifact-root <dir>" >&2
+	echo "Try: peer-review-run --provider <claude|codex|muse|agy> --worktree <dir> --prompt-file <file> --artifact-root <dir>" >&2
 	exit "$EX_USAGE"
 }
 
@@ -1113,9 +1151,9 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 case "$PROVIDER" in
-claude | codex | muse) ;;
-"") die_usage "--provider is required (claude|codex|muse)" ;;
-*) die_usage "unsupported --provider '$PROVIDER' (claude|codex|muse)" ;;
+claude | codex | muse | agy) ;;
+"") die_usage "--provider is required (claude|codex|muse|agy)" ;;
+*) die_usage "unsupported --provider '$PROVIDER' (claude|codex|muse|agy)" ;;
 esac
 
 # --- strength knobs ----------------------------------------------------------
@@ -1362,6 +1400,7 @@ case "$PROVIDER" in
 codex) PROVIDER_HELP_CMD=(codex exec --help) ;;
 claude) PROVIDER_HELP_CMD=(claude --help) ;;
 muse) PROVIDER_HELP_CMD=(muse exec --help) ;;
+agy) PROVIDER_HELP_CMD=(agy --help) ;;
 esac
 PROVIDER_HELP_FILE="$SESSION_DIR/$PROVIDER-help.txt"
 PROVIDER_HELP=""
@@ -1488,8 +1527,9 @@ EFFECTIVE_MODEL=""
 EFFECTIVE_EFFORT=""
 
 # --- provider command builders ----------------------------------------------
-# Each builder populates the CMD array. The prompt is NEVER placed on argv or
-# expanded by a shell — it is fed on stdin from the attempt's prompt.txt.
+# Each builder populates the CMD array. The prompt is NEVER expanded by a shell,
+# and it is fed on stdin from the attempt's prompt.txt rather than placed on
+# argv, with one exception: agy, which accepts a prompt no other way.
 CMD=()
 
 build_cmd_claude() {
@@ -1702,6 +1742,103 @@ build_cmd_muse() {
 	LIVE=0
 }
 
+# Antigravity CLI (`agy`). Headless mode is `--print`, which takes the prompt
+# only as its own value: it reads none from stdin and has no prompt-file flag.
+# The prompt therefore rides on argv as ONE element, attached to the flag
+# (`--print=<prompt>`) so that a prompt starting with `-` is never read as an
+# option; it is still never passed through a shell. See "Antigravity specifics"
+# in the header for what of this is observed and what is only documented.
+#   --output-format json   one JSON envelope on stdout; its `status` says
+#                       whether `response` is a usable answer.
+#   --settings <file>   this attempt's own settings (see agy_write_settings):
+#                       session-only, never saved to the user's settings.json.
+# No --dangerously-skip-permissions, ever: without it the CLI refuses whatever
+# the settings file does not allow instead of asking.
+# The settings file is passed UNCONDITIONALLY, for the reason --disable-write is
+# on Muse: it is the restraint, so a help probe that printed nothing must not be
+# able to launch a review without it. A CLI that has dropped the flag rejects it
+# and the attempt fails closed. The remaining flags are added only where the
+# installed CLI advertises them:
+#   --no-server         run the language server inside this process rather than
+#                       attaching to, or starting, a shared background one that
+#                       would outlive the review and escape the reap.
+#   --disable-slash-commands   a prompt line starting with `/` is review text,
+#                       not a command or a skill to expand.
+# AGY_CLI_DISABLE_AUTO_UPDATE keeps a review from replacing the binary under a
+# sibling review; it rides as an `env` prefix, which execs in place.
+readonly AGY_PROMPT_MAX_BYTES=120000
+agy_write_settings() { # <file>
+	cat >"$1" <<'AGYSETTINGS'
+{
+  "agentMode": "",
+  "disableSlashCommands": true,
+  "permissions": {
+    "deny": [
+      "write_file(*)",
+      "mcp(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "command(regex:.*([><;&|`$]|--output).*)"
+    ],
+    "allow": [
+      "command(git diff)",
+      "command(git show)",
+      "command(git log)",
+      "command(git status)",
+      "command(git blame)",
+      "command(git ls-files)",
+      "command(git rev-parse)",
+      "command(git merge-base)",
+      "command(git cat-file)",
+      "command(git --no-pager diff)",
+      "command(git --no-pager show)",
+      "command(git --no-pager log)"
+    ]
+  }
+}
+AGYSETTINGS
+}
+build_cmd_agy() {
+	local dir="$1" flag
+	agy_write_settings "$dir/agy-settings.json"
+	CMD=(env AGY_CLI_DISABLE_AUTO_UPDATE=true agy "--print=$(cat "$dir/prompt.txt")")
+	CMD+=(--output-format json --settings "$dir/agy-settings.json")
+	for flag in --no-server --disable-slash-commands; do
+		provider_supports "$flag" && CMD+=("$flag")
+	done
+	if [ -n "$MODEL" ]; then
+		CMD+=(--model "$MODEL")
+		EFFECTIVE_MODEL="$MODEL"
+	else
+		EFFECTIVE_MODEL=""
+	fi
+	if provider_supports '--effort'; then
+		CMD+=(--effort "$EFFORT")
+		EFFECTIVE_EFFORT="$EFFORT"
+	else
+		EFFECTIVE_EFFORT=""
+		echo "peer-review-run: installed agy has no --effort; running at the CLI's default effort (result reports effort:null)" >&2
+	fi
+	# One JSON envelope at the end, so the run is buffered.
+	LIVE=0
+}
+
+# 0 when agy can be expected to authenticate: a stored sign-in, or an
+# environment credential `login --status` does not speak for. A signed-out
+# `agy --print` waits a minute for a browser sign-in nobody will complete, so
+# asking first turns that wait, and the retry after it, into a prompt
+# `unavailable`. The first line of the probe's output is left in AGY_AUTH_ERR.
+AGY_AUTH_ERR=""
+agy_signed_in() {
+	local budget out
+	[ -z "${GEMINI_API_KEY:-}" ] || return 0
+	[ "${AGY_ADC_AUTH:-}" != true ] || return 0
+	budget=$(awk -v t="$TIMEOUT" 'BEGIN{print (t < 15) ? t : 15}')
+	out="$(AGY_CLI_DISABLE_AUTO_UPDATE=true timeout -k 2 "$budget" agy login --status 2>&1 </dev/null)" && return 0
+	AGY_AUTH_ERR="$(printf '%s\n' "$out" | awk 'NF { print; exit }')"
+	return 1
+}
+
 # The forward proxy Muse's settings file names (`endpoint_transport.proxy`, the
 # setting the tailnet proxy guide uses), or nothing. Muse honors
 # XDG_CONFIG_HOME for that file, so the same path is resolved here.
@@ -1816,6 +1953,14 @@ extract_final_message() {
 	muse)
 		# Without --json, `muse exec` prints the final answer alone on stdout.
 		cat "$out" 2>/dev/null || true
+		;;
+	agy)
+		# `--output-format json` prints ONE envelope. Only `status: SUCCESS`
+		# carries an answer; ERROR, CANCELED, WAITING and the rest are a run that
+		# produced none, whatever text sits in `response`.
+		jq -e . "$out" >/dev/null 2>&1 || return 1
+		[ "$(jq -r '.status // ""' "$out" 2>/dev/null)" = SUCCESS ] || return 1
+		jq -r '.response // ""' "$out"
 		;;
 	esac
 }
@@ -2144,10 +2289,31 @@ run_attempt() {
 		fi
 	fi
 
+	if [ "$PROVIDER" = agy ]; then
+		local agy_prompt_bytes
+		agy_prompt_bytes="$(wc -c <"$dir/prompt.txt" | tr -d ' ')"
+		if [ "$agy_prompt_bytes" -gt "$AGY_PROMPT_MAX_BYTES" ]; then
+			ATT_OUTCOME=failed
+			ATT_TRANSIENT=0
+			ATT_ELAPSED=$(awk -v a="$(date +%s.%N)" -v b="$start" 'BEGIN{printf "%.3f", (a-b)}')
+			ATT_REASON="the prompt is $agy_prompt_bytes bytes and agy takes its prompt as one argument, which this helper caps at $AGY_PROMPT_MAX_BYTES bytes; keep the diff out of the prompt"
+			write_meta "$dir" "$attempt_no" "failed-prompt-too-large"
+			return 0
+		fi
+		if ! agy_signed_in; then
+			ATT_OUTCOME=unavailable
+			ATT_ELAPSED=$(awk -v a="$(date +%s.%N)" -v b="$start" 'BEGIN{printf "%.3f", (a-b)}')
+			ATT_REASON="agy is not signed in: ${AGY_AUTH_ERR:-agy login --status failed}"
+			write_meta "$dir" "$attempt_no" "unavailable-signed-out"
+			return 0
+		fi
+	fi
+
 	case "$PROVIDER" in
 	claude) build_cmd_claude ;;
 	codex) build_cmd_codex "$dir" ;;
 	muse) build_cmd_muse "$dir" ;;
+	agy) build_cmd_agy "$dir" ;;
 	esac
 	write_meta "$dir" "$attempt_no" "launched"
 
@@ -2347,7 +2513,12 @@ run_attempt() {
 			write_meta "$dir" "$attempt_no" "failed-model-denied"
 			return 0
 		fi
-		if looks_unavailable "$out" "$err"; then
+		# agy words a missing or lapsed sign-in as "Authentication required" /
+		# "authentication failed or timed out", which the shared patterns do not
+		# cover; it is matched for agy alone so the other providers' classification
+		# is left exactly as it was.
+		if looks_unavailable "$out" "$err" ||
+			{ [ "$PROVIDER" = agy ] && grep -Eiq 'authentication (required|failed|interrupted)' "$out" "$err"; }; then
 			ATT_OUTCOME=unavailable
 			ATT_REASON="provider reported an authentication or usage/quota problem (exit $rc)"
 			write_meta "$dir" "$attempt_no" "unavailable"

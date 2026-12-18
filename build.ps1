@@ -4,6 +4,7 @@ param(
   [string]$ClaudeVersion = "latest",
   [string]$CodexVersion = "latest",
   [string]$MuseVersion = "",
+  [string]$AgyVersion = "",
   [switch]$NoCache,
   [switch]$Pull
 )
@@ -16,5 +17,6 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
   -ClaudeVersion $ClaudeVersion `
   -CodexVersion $CodexVersion `
   -MuseVersion $MuseVersion `
+  -AgyVersion $AgyVersion `
   -NoCache:$NoCache `
   -Pull:$Pull

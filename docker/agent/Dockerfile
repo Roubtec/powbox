@@ -76,6 +76,52 @@ RUN mkdir -p /out \
         && rm /tmp/muse-manifest.json; \
     fi
 
+# --- Antigravity CLI fetch stage (opt-in peer harness) -------------------------
+# Google's Antigravity CLI (`agy`) is a second OPTIONAL harness, opt-in the same
+# way and fetched in its own stage for the same reasons as Muse above:
+# AGY_VERSION defaults to `none`, which leaves /out empty. Opting in costs about
+# 370 MB (one dynamically linked glibc binary). Where it is baked it is a
+# callable peer only: there is no launcher for it, and the entrypoint lists it
+# among the peers without accepting it as PRIMARY_AGENT.
+#
+# AGY_VERSION is `none`, `latest`, or a release tag as GitHub lists it (e.g.
+# 1.6.0; the tags carry no `v`). The binary comes from the project's GitHub
+# releases rather than from Google's install script, which cannot pin a version,
+# installs a self-updating launcher and edits shell profiles. The release's own
+# metadata names the asset's sha256 digest, verified below. Upstream publishes
+# almost daily, which is why nothing here follows it: `latest` is resolved once
+# and Docker then caches the result until the value changes or the build runs
+# with --no-cache, so name a newer tag to move to it.
+FROM powbox-agent-base:latest AS agy-fetch
+ARG AGY_VERSION=none
+USER root
+RUN mkdir -p /out \
+    && if [ "${AGY_VERSION}" != none ]; then \
+        case "$(dpkg --print-architecture)" in \
+            amd64) agy_asset=agy_cli_linux_x64.tar.gz ;; \
+            arm64) agy_asset=agy_cli_linux_arm64.tar.gz ;; \
+            *) echo "no Antigravity CLI build for architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+        esac \
+        && agy_releases=https://api.github.com/repos/google-antigravity/antigravity-cli/releases \
+        && if [ "${AGY_VERSION}" = latest ]; then \
+            agy_release="${agy_releases}/latest"; \
+        else \
+            { printf '%s\n' "${AGY_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+                || { echo "AGY_VERSION must be none, latest, or a release tag like 1.6.0 (got: ${AGY_VERSION})" >&2; exit 1; }; } \
+            && agy_release="${agy_releases}/tags/${AGY_VERSION}"; \
+        fi \
+        && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -H 'Accept: application/vnd.github+json' -o /tmp/agy-release.json "$agy_release" \
+        && agy_url="$(jq -er --arg a "$agy_asset" '.assets[] | select(.name == $a) | .browser_download_url' /tmp/agy-release.json)" \
+        && agy_sha256="$(jq -er --arg a "$agy_asset" '.assets[] | select(.name == $a) | .digest | select(startswith("sha256:")) | ltrimstr("sha256:")' /tmp/agy-release.json)" \
+        && case "$agy_url" in https://github.com/google-antigravity/antigravity-cli/releases/download/*) ;; *) echo "unexpected Antigravity CLI download URL: $agy_url" >&2; exit 1 ;; esac \
+        && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/agy.tar.gz "$agy_url" \
+        && echo "${agy_sha256}  /tmp/agy.tar.gz" | sha256sum -c - \
+        && tar -xzf /tmp/agy.tar.gz -C /tmp antigravity \
+        && install -m 0755 /tmp/antigravity /out/agy \
+        && AGY_CLI_DISABLE_AUTO_UPDATE=true /out/agy --version \
+        && rm /tmp/agy-release.json /tmp/agy.tar.gz /tmp/antigravity; \
+    fi
+
 FROM ${BASE_IMAGE}
 
 # --- Codex (lower layer: updated less often) ---------------------------------
@@ -204,6 +250,18 @@ ARG MUSE_VERSION=none
 COPY --link --from=muse-fetch /out/ /usr/local/bin/
 RUN mkdir -m 700 -p /home/node/.config/muse \
     && mkdir -p /home/node/.local/share/muse
+
+# --- Antigravity CLI (optional peer harness; see the agy-fetch stage) ---------
+# The same shape as Muse: nothing is copied when AGY_VERSION=none, and --link
+# keeps the layer independent of those under it. ~/.gemini is where `agy` keeps
+# its sign-in, settings and conversations, and is the gemini-config volume's
+# mount point, created here so the volume starts out owned by node. Background
+# self-update is switched off for every session in the image: the baked binary
+# is root-owned, and the image is what decides the version.
+ARG AGY_VERSION=none
+COPY --link --from=agy-fetch /out/ /usr/local/bin/
+RUN mkdir -m 700 -p /home/node/.gemini
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 
 # --- Per-agent seed assets ---------------------------------------------------
 # Each agent gets its own seed directory under /home/node/.agent-container/<agent>
@@ -382,6 +440,7 @@ LABEL powbox.commit.base="${POWBOX_COMMIT_BASE}" \
       powbox.claude.version="${CLAUDE_CODE_VERSION}" \
       powbox.muse.version="${MUSE_VERSION}" \
       powbox.muse.launchable="1" \
+      powbox.agy.version="${AGY_VERSION}" \
       powbox.agent-skills.commit="${AGENT_SKILLS_COMMIT}"
 
 ENTRYPOINT ["/usr/local/bin/entrypoint-agent.sh"]

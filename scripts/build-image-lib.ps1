@@ -153,3 +153,13 @@ function Resolve-MuseVersion {
     if (-not $baked -or $baked -ceq 'none') { return 'none' }
     return $baked
 }
+
+# See resolve_agy_version in build-image-lib.sh.
+function Resolve-AgyVersion {
+    param([string]$Flag, [string]$Standing)
+    if ($Flag) { return $Flag }
+    if ($Standing) { return $Standing }
+    $baked = Get-ImageLabel $script:PowboxAgentTag 'powbox.agy.version'
+    if (-not $baked -or $baked -ceq 'none') { return 'none' }
+    return $baked
+}

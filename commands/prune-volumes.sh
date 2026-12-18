@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Remove orphaned agent Docker volumes that no longer belong to any existing
 # container: agent-nm-* (node_modules), agent-wt-* (worktrees + pnpm store),
-# agent-ws-* (the self-hosted per-instance workspace clone), and agent-podman-*
-# (rootless Podman storage) — ALL keyed per container (agent + project) so a
+# agent-ws-* (the self-hosted per-instance workspace clone), agent-podman-*
+# (rootless Podman storage), and agent-muse-* (a Muse container's sessions) —
+# ALL keyed per container (agent + project) so a
 # project's Claude and Codex containers never share one (a shared writable
 # node_modules / pnpm store corrupts two live agents). Also offers the deprecated
 # shared agent-pnpm-store volume (the store is now per-container inside each
@@ -22,8 +23,9 @@ for arg in "$@"; do
 		cat <<'EOF'
 Usage: prune-volumes.sh [-y|--yes] [-n|--dry-run] [-h|--help]
 
-Remove orphaned agent Docker volumes (agent-nm-*/agent-wt-*/agent-ws-*/agent-podman-*
-plus the deprecated agent-pnpm-store) that no longer belong to any existing container.
+Remove orphaned agent Docker volumes (agent-nm-*/agent-wt-*/agent-ws-*/agent-podman-*/
+agent-muse-* plus the deprecated agent-pnpm-store) that no longer belong to any existing
+container. An agent-muse-* volume holds that Muse container's session history.
 
   -y, --yes       Remove without the interactive confirmation prompt.
   -n, --dry-run   List the volumes that would be removed, then exit (removes nothing).
@@ -91,7 +93,7 @@ while IFS= read -r name; do
 	# `docker ps -a` and here (a rare race) is a harmless no-op, not a hard error.
 	while IFS= read -r vol; do
 		case "$vol" in
-		agent-nm-* | agent-wt-* | agent-ws-* | agent-podman-*)
+		agent-nm-* | agent-wt-* | agent-ws-* | agent-podman-* | agent-muse-*)
 			expected+=("$vol")
 			;;
 		esac
@@ -108,7 +110,7 @@ candidates=()
 while IFS= read -r vol; do
 	[ -z "$vol" ] && continue
 	candidates+=("$vol")
-done < <(docker volume ls --format "{{.Name}}" | grep -E '^agent-(nm|wt|ws|podman)-|^agent-pnpm-store$' | sort)
+done < <(docker volume ls --format "{{.Name}}" | grep -E '^agent-(nm|wt|ws|podman|muse)-|^agent-pnpm-store$' | sort)
 
 # Determine which volumes are orphaned. agent-pnpm-store is never "expected", so it
 # is always a candidate when present — but if a pre-change container still mounts it,
@@ -128,7 +130,7 @@ for vol in "${candidates[@]}"; do
 done
 
 if [ "${#prune[@]}" -eq 0 ]; then
-	echo "No orphaned agent-nm-*/agent-wt-*/agent-ws-*/agent-podman-* (or deprecated agent-pnpm-store) volumes found."
+	echo "No orphaned agent-nm-*/agent-wt-*/agent-ws-*/agent-podman-*/agent-muse-* (or deprecated agent-pnpm-store) volumes found."
 	exit 0
 fi
 

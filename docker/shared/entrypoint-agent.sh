@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unified entrypoint for the multi-agent image. Both agent binaries are present;
+# Unified entrypoint for the multi-agent image. The Claude and Codex binaries
+# are always present, an optional agent's where the build opted in;
 # PRIMARY_AGENT selects which one this container runs. Every agent is seeded at
 # startup so a non-primary agent can be invoked in-container (delegated reviews,
 # etc.) with its config, skills, and instruction file already in place.

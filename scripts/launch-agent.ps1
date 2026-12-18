@@ -1171,6 +1171,18 @@ $worktreesPlaywrightBrowsersDir = "/workspace/$projectSlug/.worktrees/.ms-playwr
 # runroots/namespaces sharing one graphroot corrupt each other's metadata and
 # lifecycle state. A shared image cache is a separate concern (additionalimagestores).
 $podmanVolume = "agent-podman-$containerName"
+# Per-container volume for Muse Code's data directory (~/.local/share/muse: its
+# sessions and their index), mounted only in a Muse container. Left in the
+# writable layer it would be deleted by every recreate below, the -Continue
+# flag change among them, which removes the very session `cm -Continue` asks
+# for; the other agents keep their history on the shared config volumes. Keyed
+# by the container like the podman volume rather than shared like muse-config,
+# because the directory also holds runtime state and a SQLite index that two
+# running containers must not share.
+$museDataVolume = ""
+if ($Agent -eq "muse") {
+  $museDataVolume = "agent-muse-$containerName"
+}
 if ($Isolated) {
   # The one per-instance workspace volume that REPLACES the host bind mount plus the
   # dir-mounted agent-nm-*/agent-wt-* shadows: the clone, node_modules, .worktrees,
@@ -1367,11 +1379,11 @@ if ($Resume) {
 # names are deterministic per project and agent, so the stopped container a default
 # launch leaves behind would otherwise make the final `run --name` fail with a name
 # conflict. Remove a stopped one, as the recreate paths below do; its named volumes
-# (config, node_modules, .worktrees, Podman storage, a self-hosted agent-ws-*
-# workspace) are kept, only its writable layer goes. A running one is refused rather
-# than killed, so a live session is never cut off. This is where a volatile launch's
-# container decision is made: it leaves no existing container, so every reuse and
-# recreate check below falls through to a fresh create.
+# (config, node_modules, .worktrees, Podman storage, Muse's sessions, a self-hosted
+# agent-ws-* workspace) are kept, only its writable layer goes. A running one is
+# refused rather than killed, so a live session is never cut off. This is where a
+# volatile launch's container decision is made: it leaves no existing container, so
+# every reuse and recreate check below falls through to a fresh create.
 if ($Volatile -and $containerExists) {
   if ($containerRunning) {
     Write-Error "Container $containerName is running; stop it before -Volatile (it replaces the container with a fresh one), or relaunch without -Volatile to attach to it."
@@ -1754,22 +1766,14 @@ if ($containerExists) {
   exit $LASTEXITCODE
 }
 
-# Self-hosted capability guard (Task 001a, Approach B). The clone-into-volume path
-# for -Isolated lives entirely in the BASE image layer (seed-workspace.sh plus
-# entrypoint-core.sh's clone call), so an agent image whose base predates
-# self-hosted mode would create the workspace volume but never clone into it -
-# landing the agent in an EMPTY checkout with no loud failure. The base stamps a
-# static powbox.base.selfhosted=1 label (inherited by the agent image); if the
-# resolved image lacks it, fail fast here with an actionable message instead. Only
-# reached on the create/recreate path (the resume/reuse branches above already
-# exited), i.e. exactly when a clone would run. Skipped when the image is absent -
-# that is a missing-image problem the build/compose flow handles, not a stale base.
-# A pre-label image also lacks it and is correctly rejected: it cannot self-host.
 # Muse Code is an opt-in build input (MUSE_VERSION, default none), so the image
-# may not carry it. The entrypoint would then fall back to Claude's setup and
-# the container would die on a missing `muse`; say what to build instead. Like
-# the self-hosted guard below, this is reached only on the create/recreate path
-# and is skipped when the image is absent.
+# may not carry it, and an image built before `cm` existed carries it as a peer
+# reviewer only: its entrypoint does not know Muse as a primary agent and would
+# set the container up for Claude, leaving Muse without its instruction file.
+# powbox.muse.version cannot tell those two images apart, so the agent image
+# also declares a static powbox.muse.launchable label. Like the self-hosted
+# guard below, this is reached only on the create/recreate path and is skipped
+# when the image is absent.
 if ($Agent -eq "muse") {
   docker image inspect powbox-agent:latest *> $null
   if ($LASTEXITCODE -eq 0) {
@@ -1781,9 +1785,28 @@ if ($Agent -eq "muse") {
         "latest on Linux/macOS).")
       exit 1
     }
+    $museLaunchable = docker image inspect powbox-agent:latest --format '{{ index .Config.Labels `powbox.muse.launchable` }}' 2>$null
+    $museLaunchable = (@($museLaunchable) -join "`n").TrimEnd("`r", "`n")
+    if ($museLaunchable -eq '' -or $museLaunchable -eq '<no value>') {
+      Write-Error ("This agent image bakes Muse Code as a peer reviewer only: it was built before cm existed, so it " +
+        "would set the container up for Claude instead of Muse. Rebuild the agent image (the baked Muse release is " +
+        "kept), then relaunch: build.ps1 agent  (build.sh agent on Linux/macOS).")
+      exit 1
+    }
   }
 }
 
+# Self-hosted capability guard (Task 001a, Approach B). The clone-into-volume path
+# for -Isolated lives entirely in the BASE image layer (seed-workspace.sh plus
+# entrypoint-core.sh's clone call), so an agent image whose base predates
+# self-hosted mode would create the workspace volume but never clone into it -
+# landing the agent in an EMPTY checkout with no loud failure. The base stamps a
+# static powbox.base.selfhosted=1 label (inherited by the agent image); if the
+# resolved image lacks it, fail fast here with an actionable message instead. Only
+# reached on the create/recreate path (the resume/reuse branches above already
+# exited), i.e. exactly when a clone would run. Skipped when the image is absent -
+# that is a missing-image problem the build/compose flow handles, not a stale base.
+# A pre-label image also lacks it and is correctly rejected: it cannot self-host.
 if ($Isolated) {
   docker image inspect powbox-agent:latest *> $null
   if ($LASTEXITCODE -eq 0) {
@@ -1836,8 +1859,8 @@ elseif ($Agent -eq "muse") {
     # `muse export --last --out <file>` is the non-interactive form of the same
     # lookup: it exits non-zero when this workspace has no retained session and
     # never opens the session picker when given --out. The export itself is
-    # discarded. Muse keeps sessions under ~/.local/share/muse, which is
-    # container-lifetime, so this resumes within one container only.
+    # discarded. The sessions it looks through are on $museDataVolume, so
+    # they outlive the recreate a -Continue flag change causes.
     $continueCheck = 'probe=$(mktemp -d) || exec muse --yolo; if muse export --last --out "$probe/session.json" </dev/null >/dev/null 2>&1; then rm -rf "$probe"; exec muse resume --last --yolo; else rm -rf "$probe"; exec muse --yolo; fi'
     $command = @("sh", "-c", $continueCheck)
   }
@@ -1910,10 +1933,16 @@ if ($Isolated) {
   if ($Reclone) {
     $wsPrepCmd = "find /mnt/workspace -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null; " + $wsPrepCmd
   }
+  $musePrepVolArgs = @()
+  if ($museDataVolume -ne "") {
+    $musePrepVolArgs = @("-v", "${museDataVolume}:/mnt/muse-data")
+    $wsPrepCmd = $wsPrepCmd + ' && chown node:node /mnt/muse-data'
+  }
   docker compose @composeArgs run --rm --no-deps --user root --entrypoint /bin/sh `
     -v "${workspaceVolume}:/mnt/workspace" `
     -v "${podmanVolume}:/mnt/containers" `
     -v "agent-podman-imagestore:/mnt/podman-imagestore" `
+    @musePrepVolArgs `
     agent `
     -lc $wsPrepCmd
 }
@@ -1934,6 +1963,10 @@ else {
   if ($mountWorktreesVolume) {
     $prepVolArgs += @("-v", "${worktreesVolume}:/mnt/worktrees")
     $prepPaths = "/mnt/worktrees $prepPaths"
+  }
+  if ($museDataVolume -ne "") {
+    $prepVolArgs += @("-v", "${museDataVolume}:/mnt/muse-data")
+    $prepPaths = "/mnt/muse-data $prepPaths"
   }
   docker compose @composeArgs run --rm --no-deps --user root --entrypoint /bin/sh `
     @prepVolArgs `
@@ -2171,6 +2204,11 @@ else {
   }
 }
 
+$museDataVolArgs = @()
+if ($museDataVolume -ne "") {
+  $museDataVolArgs = @("-v", "${museDataVolume}:/home/node/.local/share/muse")
+}
+
 $ctxComposeFile = ""
 $finalComposeArgs = @($composeArgs)
 try {
@@ -2185,6 +2223,7 @@ try {
     @gitConfigArgs `
     @ghConfigArgs `
     @workspaceVolArgs `
+    @museDataVolArgs `
     -v "${podmanVolume}:/home/node/.local/share/containers" `
     -v "agent-podman-imagestore:/mnt/podman-imagestore:ro" `
     -w $workspaceMount `

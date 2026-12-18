@@ -34,7 +34,7 @@ Get from a fresh clone to a working PowBox in three steps.
    . "C:\path\to\powbox\shell\powbox.ps1"
    ```
 
-   This exposes the `cc`, `cx`, and `agent-*` helpers in your shell.
+   This exposes the `cc`, `cx`, `cm`, and `agent-*` helpers in your shell.
 
 3. **Build the images** with `agent-update`. It prints an update report and then prompts before doing anything. On a machine with no images yet, everything shows as stale, so confirming performs the first full build (base + the unified agent image):
 
@@ -63,7 +63,7 @@ Re-run `agent-update` any time to pick up newer agent releases or a refreshed ba
 - `compose.selfhosted.yml`: [self-hosted mode](#self-hosted-mode---isolated) overlay — replaces the host workspace bind mount with a per-instance named volume the container clones into itself (added to the `-f` chain only with `--isolated`)
 - `docker-bake.hcl`: named Bake targets for `base`, `layers`, and `agent`, plus the `all` and `default` groups (base and agent only; the build scripts bake each target on its own and bake `layers` only when a set is selected)
 - `commands/`: user-facing host commands for launch, smoke-test, volume pruning, session history reset, and baked-skill refresh
-- `shell/`: sourceable shell libraries (`powbox.sh`, `powbox.ps1`) that expose the short helpers (`cc`, `cx`, `agent-*`) from a single profile line
+- `shell/`: sourceable shell libraries (`powbox.sh`, `powbox.ps1`) that expose the short helpers (`cc`, `cx`, `cm`, `agent-*`) from a single profile line
 - `scripts/`: shared internal build, launch, and smoke-test helpers
 - `docker/shared/container-agent.md.tmpl`: shared agent instruction template (rendered per-agent at startup); the build stages it, plus the selected layer set's `agent-notes.md`, into the gitignored `.powbox-staging/` that the agent image copies from (`scripts/stage-agent-template.{sh,ps1}`)
 - `docker/shared/agent-reference/`: on-demand [agent reference files](#agent-reference-files) baked at `/usr/local/share/agent-reference/`: the tool list, the helper and filesystem detail the instruction file only points at, and the [known-limitations document](docker/shared/agent-reference/known-limitations.md); the build stages them, plus the selected layer set's `agent-reference/` contributions, into `.powbox-staging/agent-reference/` (`scripts/stage-agent-reference.{sh,ps1}`)
@@ -107,6 +107,7 @@ Meta's [Muse Code](https://dev.meta.ai/docs/muse-code) CLI can be baked in as an
 It is off by default (`MUSE_VERSION=none`), because the single static binary adds about 0.5 GB to the image and is only useful with a Muse subscription or a Meta Model API key.
 An image that bakes it treats it like the other two: `cm` launches it as the primary agent (see [Launching Muse](#launching-muse) below), and a Claude or Codex session can ask it for a second opinion.
 An image built without it has no Muse anywhere, and `cm` refuses with the build command that adds it.
+An image that baked Muse before `cm` existed carries it for reviews only, so `cm` refuses that one too until `build.sh agent` (which keeps the baked release) rebuilds it.
 
 Opt in once with `--muse-version` (`-MuseVersion` on `build.ps1`); the image then remembers the choice. A build that is not told otherwise reads what `powbox-agent:latest` was built with (its `powbox.muse.version` label) and keeps it, so every later `build.sh`, `agent-update` or `agent-full-rebuild` keeps Muse without a flag or a variable. The fallback order is: the flag, then `POWBOX_MUSE_VERSION` if exported, then the existing image's choice, then `none`:
 
@@ -129,7 +130,7 @@ The binary is fetched in its own build stage, verified against the size-and-sha2
 
 After the first launch of a Muse-enabled image, log in once from any container shell with `muse login` (a device-code flow: approve the printed code in a browser on any machine).
 The login and Muse's settings live on the shared `muse-config` volume (`/home/node/.config/muse`), so every container and every agent reuses it; `META_API_KEY`, when exported on the host, is passed through and outranks the stored login.
-Muse's own session logs under `~/.local/share/muse` are container-lifetime by design.
+Muse's own data directory, `~/.local/share/muse`, where it keeps its sessions, is per container: a Muse container (`cm`) keeps it on its own `agent-muse-<container>` volume, and in a Claude or Codex container, where only Muse reviews write to it, it lasts as long as the container.
 Contributor mode (Meta may train on your content in exchange for a larger allowance) follows whatever you saved in Muse's own `/settings`; powbox does not override it.
 A headless `muse exec` writes to the checkout without asking unless it is told otherwise, so the raw one-shot form the agents are given is `muse exec --prompt-file <file> --disable-write --no-foreign-personal-context < /dev/null`: no file-writing tools and a read-only instruction, with the shell still available for `git show`. That is strong encouragement rather than an enforced sandbox.
 On plans that include it, `--model muse-wonder-full-1.0` selects the stronger model; `muse-wonder-1.0` is the default and the fallback.
@@ -149,7 +150,8 @@ The file lives on the shared volume, so a Muse peer review reads it too.
 
 Muse needs no skill palette of its own: it reads `~/.agents/skills`, where the Codex palette is seeded, as user skills, so the `dev-skills` workflows are there, in their Codex wording.
 `cm --continue` resumes the latest session for the folder when one exists and starts a fresh one otherwise.
-Muse keeps sessions under `~/.local/share/muse`, which is not on a volume, so that works within one container's lifetime and not after the container is recreated.
+Muse keeps its sessions under `~/.local/share/muse`, which each Muse container mounts from its own `agent-muse-<container>` volume, so they survive the container being recreated: by a `--continue` flag change (see [Resuming Sessions](#resuming-sessions)), by `--volatile`, or after `agent-prune-stopped`.
+The volume is per container rather than shared like `muse-config`, because that directory also holds runtime state and a SQLite index that two running containers must not share; `agent-prune-volumes` removes it, and the history with it, once its container is gone.
 
 ### Layer sets
 
@@ -379,6 +381,8 @@ Agent-specific state volumes remain separate, and both are always mounted regard
 - `codex-config` → `/home/node/.codex`
 - `muse-config` → `/home/node/.config/muse` (login, settings and rendered instruction file of the optional [Muse Code harness](#optional-third-harness-muse-code); mounted on every image, empty unless you opted in)
 
+A Muse container (`cm`) also mounts a per-container `agent-muse-<container>` volume at `/home/node/.local/share/muse`, Muse's data directory, which holds its session history (see [Launching Muse](#launching-muse)).
+
 `cc` and `cx` still produce distinct, separately-resumable containers per project — the launcher selects the primary agent via `PRIMARY_AGENT` and keeps the per-agent container-name prefix (`claude-` / `codex-`, and `muse-` for `cm`), so sessions of different agents on the same repo never collide.
 
 Both API keys are always passed through to the container — `OPENAI_API_KEY` for Codex and the optional `ANTHROPIC_API_KEY` for Claude — so that whichever agent is primary, a delegated peer invocation of the other agent can still authenticate.
@@ -507,7 +511,7 @@ PowBox heals this automatically at container start with a narrowly-scoped, sudo-
 - **Root-owned tree** (a repo under `/root`, or powbox run as root) — the first launch `chown`s it to `node:node`; safe and one-time (root keeps host-side access, later launches skip the step).
 - **Mixed ownership** (a `node`-owned root hiding nested `root`-owned files, e.g. after a host-side `sudo git pull`) — a nested-uid-0 scan catches what the write-probe misses and re-owns only those entries, so `git commit`/`add` self-heal without a manual `chown -R`.
 - **Tree owned by another non-root host uid** — **not** chowned (that would strip a real host user of their own repo): the launch warns and leaves host state untouched. Resolve it by `chown`-ing the repo to uid 1000 on the host, or use [self-hosted mode](#self-hosted-mode---isolated) (`--isolated`), which clones into a private node-owned volume and never touches the host tree.
-- **Host source is a system or home directory** (`/`, `/root`, `/home/<user>`, your `$HOME`, a bare `/etc`/`/usr`/`/var`/…) — **the startup ownership heal is skipped** (not chowned). A `cc`/`cx` accidentally launched from `~` bind-mounts your whole home tree as the "project"; chowning it to `node` would re-own `~/.ssh` and its parent and break `sshd`'s StrictModes chain, locking you out of the host. The mount still happens (so a deliberate launch there isn't blocked), but the ownership heal is skipped with a loud warning — node may be unable to write that tree, a recoverable inconvenience rather than a host lockout. A genuine project *nested* under such a directory (`/home/you/code/app`, `/opt/app`, `/var/www/html`) is unaffected and heals normally.
+- **Host source is a system or home directory** (`/`, `/root`, `/home/<user>`, your `$HOME`, a bare `/etc`/`/usr`/`/var`/…) — **the startup ownership heal is skipped** (not chowned). A `cc`/`cx`/`cm` accidentally launched from `~` bind-mounts your whole home tree as the "project"; chowning it to `node` would re-own `~/.ssh` and its parent and break `sshd`'s StrictModes chain, locking you out of the host. The mount still happens (so a deliberate launch there isn't blocked), but the ownership heal is skipped with a loud warning — node may be unable to write that tree, a recoverable inconvenience rather than a host lockout. A genuine project *nested* under such a directory (`/home/you/code/app`, `/opt/app`, `/var/www/html`) is unaffected and heals normally.
 
 In every case the chown claims only `root`-owned entries and never descends into the nested `node_modules` / `.worktrees` volumes. The full probe-and-call decision (and the extracted `heal-workspace-perms.sh` unit that the dir-mount smoke stage exercises) is detailed in [docs/entrypoint-and-runtime.md](docs/entrypoint-and-runtime.md); the behavior is regression-guarded by the dir-mount stage of the smoke test (see [Host Validation](#host-validation)).
 
@@ -556,7 +560,7 @@ cc --isolated owner/repo --name hotfix --ref release/2.x
 cc --isolated owner/repo --name feature-a --reclone
 ```
 
-Flags (`cc`/`cx`, the `commands/*-container.*` scripts, and `scripts/launch-agent.*`):
+Flags (`cc`/`cx`/`cm`, the `commands/*-container.*` scripts, and `scripts/launch-agent.*`):
 
 - `--isolated` / `-Isolated` — select self-hosted mode (default stays dir-mounted).
 - `--repo <spec>` / `-Repo <spec>` — the repo to clone (`owner/repo` or a URL). The positional argument is re-interpreted as this in self-hosted mode; `--repo` is the explicit form and wins.
@@ -568,7 +572,7 @@ Flags (`cc`/`cx`, the `commands/*-container.*` scripts, and `scripts/launch-agen
 
 - **One workspace volume.** A per-instance `agent-ws-<container>` volume is mounted at `/workspace/<slug>` and holds the clone plus `node_modules`, `.worktrees`, and the pnpm store, Go/NuGet/Playwright caches, and ccache as ordinary subdirectories. The separate `agent-nm-*` / `agent-wt-*` shadow volumes are **not** created in this mode (there is no host filesystem underneath to shadow). Because the store, the worktrees, and the root `node_modules` now share **one** mount, `pnpm install` **hardlinks** everywhere — including the root `node_modules`, which falls back to copying in dir-mounted mode (separate mount → `link(2)` `EXDEV`).
 - **Identity.** `PROJECT_NAME = <repo-slug>[-<name-slug>]-<instance-hash>` (`instance-hash = SHA256(label-or-timestamp)[:12]`, the same hash shape as the dir-mounted name). The `name-slug` is cosmetic legibility for `cc-list`; the hash — which folds in the **raw** `--name`, the repo, and the **agent** — owns identity, so names that slugify alike stay distinct and a `cc`/`cx` pair on the same repo + name gets distinct clones and session history (no peer agent can resume one clone's history against the other's tree). `--ref` is **excluded** from the hash (volatile — relaunching the same name with a new ref reuses the one container). Containers carry `powbox.instance-name` / `powbox.repo` / `powbox.ref` labels so `cc-list` can reconstruct the resume command. Full rationale: [docs/architecture.md](docs/architecture.md) → "Project Identity".
-- **Shared auth, isolated workspace.** The config volumes (`claude-config`, `codex-config`, `muse-config`, `agent-gh-config`, `agent-zsh-history`) stay globally shared — no re-auth per container, skills seeded once. Only the workspace and the per-container Podman storage are per-instance.
+- **Shared auth, isolated workspace.** The config volumes (`claude-config`, `codex-config`, `muse-config`, `agent-gh-config`, `agent-zsh-history`) stay globally shared — no re-auth per container, skills seeded once. Only the workspace, the per-container Podman storage and a Muse container's session volume are per-instance.
 - **Worktrees still work.** The `.worktrees/<container>/<slug>` convention and the `wt-bootstrap`/`wt-enter`/`wt-remove` helpers work unchanged; they just root in the one workspace volume (which hardlinks better). `wt-bootstrap`'s root-safety check recognises self-hosted mode and verifies the workspace volume itself is container-local rather than expecting per-directory tmpfs shadows.
 
 ### Upgrading an existing install needs a base-image rebuild
@@ -591,9 +595,9 @@ The clone (and any private-repo access) depends on `gh` credentials, so the entr
 
 ### Lifecycle and cleanup
 
-Self-hosted containers are **not** auto-removed (`--rm`) by default — an ephemeral container removed before the agent pushes would lose work. They and their `agent-ws-*` / `agent-podman-*` volumes accumulate, especially unnamed/timestamped ones, so tear down with the prune tooling: `agent-prune-stopped` removes stopped agent containers, and `agent-prune-volumes` then drops orphaned `agent-ws-*` volumes whose container is gone (alongside the existing `agent-nm-*` / `agent-wt-*` / `agent-podman-*` pruning). `agent-prune` does both.
+Self-hosted containers are **not** auto-removed (`--rm`) by default — an ephemeral container removed before the agent pushes would lose work. They and their `agent-ws-*` / `agent-podman-*` volumes (and `agent-muse-*` for Muse instances) accumulate, especially unnamed/timestamped ones, so tear down with the prune tooling: `agent-prune-stopped` removes stopped agent containers, and `agent-prune-volumes` then drops orphaned `agent-ws-*` volumes whose container is gone (alongside the existing `agent-nm-*` / `agent-wt-*` / `agent-podman-*` / `agent-muse-*` pruning). `agent-prune` does both.
 
-Self-hosted containers are flagged in `cc-list` / `cx-list` / `agent-list` with a trailing `[self-hosted name=<--name as entered> repo=<spec> ref=<ref>]` marker (they otherwise share the `claude-` / `codex-` name prefix with dir-mounted ones) — enough to read off the instance and reconstruct its resume command (`cc --isolated <repo> --name <name>`) without an inspect. The `cci <name>` / `cxi <name>` shortcuts do that lookup for named Claude/Codex instances and complain if the name matches more than one repo. The `name=` is the **raw** `--name` (from the `powbox.instance-name` label), so two names that slugify to the same container-name shape are still told apart; empty fields are omitted, and a pre-label container shows a bare `[self-hosted]`. They also carry a `powbox.self-hosted=true` label, so `docker ps --filter label=powbox.self-hosted=true` lists just them.
+Self-hosted containers are flagged in `cc-list` / `cx-list` / `cm-list` / `agent-list` with a trailing `[self-hosted name=<--name as entered> repo=<spec> ref=<ref>]` marker (they otherwise share the `claude-` / `codex-` / `muse-` name prefix with dir-mounted ones) — enough to read off the instance and reconstruct its resume command (`cc --isolated <repo> --name <name>`) without an inspect. The `cci <name>` / `cxi <name>` / `cmi <name>` shortcuts do that lookup for named Claude, Codex and Muse instances and complain if the name matches more than one repo. The `name=` is the **raw** `--name` (from the `powbox.instance-name` label), so two names that slugify to the same container-name shape are still told apart; empty fields are omitted, and a pre-label container shows a bare `[self-hosted]`. They also carry a `powbox.self-hosted=true` label, so `docker ps --filter label=powbox.self-hosted=true` lists just them.
 
 ### Known limitations
 
@@ -797,7 +801,7 @@ The user-facing command surface lives at the repo root and in `commands/`:
 - `build.sh` and `build.ps1` at the repo root for image builds
 - `commands/claude-container.*`, `commands/codex-container.*` and `commands/muse-container.*` for launches
 - `commands/smoke-test.*` for smoke-testing the unified agent image
-- `commands/prune-volumes.*` for orphaned `agent-nm-*` / `agent-wt-*` / `agent-ws-*` / `agent-podman-*` cleanup
+- `commands/prune-volumes.*` for orphaned `agent-nm-*` / `agent-wt-*` / `agent-ws-*` / `agent-podman-*` / `agent-muse-*` cleanup
 - `commands/reset-claude-history.*` for wiping Claude session history from the shared `claude-config` volume
 - `commands/update-skills.*` for re-seeding the image-baked skills onto the `claude-config` / `codex-config` volumes, with `--prune`/`--adopt-all` to drop obsolete seeds and resolve unmarked name-collisions (its in-container worker is `docker/shared/update-skills-incontainer.sh`; the shared copy logic and `.powbox-seeded` marker live in `docker/shared/seed-skills.sh`, also used by the entrypoint hooks)
 - `commands/check-updates.*` for checking whether newer agent releases are available
@@ -806,7 +810,7 @@ The user-facing command surface lives at the repo root and in `commands/`:
 
 By default a launch keeps one persistent container per project and agent and reuses it; `--volatile` / `-Volatile` instead starts a fresh container and removes it when it exits.
 Both use the same deterministic container name, so a volatile launch **replaces** a stopped container of that name: it removes it with `docker rm` (and says so), then creates the fresh one.
-As on every other recreate, named volumes (agent config, GitHub CLI, `node_modules`, `.worktrees`, Podman storage, a self-hosted `agent-ws-*` workspace) are kept; the old container's writable layer, meaning anything written outside those volumes such as `apt-get` packages, is lost.
+As on every other recreate, named volumes (agent config, GitHub CLI, `node_modules`, `.worktrees`, Podman storage, a Muse container's sessions, a self-hosted `agent-ws-*` workspace) are kept; the old container's writable layer, meaning anything written outside those volumes such as `apt-get` packages, is lost.
 A **running** container is never replaced: the launch refuses and asks you to stop it first, or to relaunch without `--volatile` to attach to it.
 Once the volatile container exits it is gone, so the next default launch creates a new persistent container.
 
@@ -820,18 +824,20 @@ With other flags:
 ## Resuming Sessions
 
 Session resumption is opt-in via `--continue` / `-Continue` on `cc`, `cx` and `cm` (and on the underlying `commands/*-container.*` scripts).
-Without the flag, both agents start a fresh session — useful because resumed sessions inherit the prior run's inference-duration stats and other counters that `/clear` does not reset.
+Without the flag, every agent starts a fresh session — useful because resumed sessions inherit the prior run's inference-duration stats and other counters that `/clear` does not reset.
 Pass the flag when you want to pick up an interrupted session (for example after a forced reboot or crash).
 
 The flag decision is baked into the container's CMD at creation time.
 When the requested flag value differs from what the stopped container was created with, the launcher recreates the container — the same recycling mechanism used for `--ctx` / `-Ctx` changes.
 Persistent state in named volumes (agent config, GitHub CLI, pnpm store, etc.) is unaffected by this recreation.
+That includes the session history the flag is about: Claude and Codex keep theirs on their config volumes and a Muse container on its `agent-muse-<container>` volume, so `--continue` after a plain launch recreates the container and still finds the session.
 If the container is already running with a different flag value, the launcher attaches to the existing process and warns that the flag is ignored; stop and relaunch to apply the change.
 
 Per-agent behavior when `--continue` is set:
 
 - **Claude** — the launcher checks `~/.claude/projects/<slug>/` inside the container and passes `--continue` when history is present; when no history exists it falls back to a plain `claude` launch (bare `claude --continue` would otherwise exit with "No conversation found").
 - **Codex** — the launcher passes `resume --last`. Codex filters that to the current working directory and falls through to a fresh interactive session when no resumable session exists there.
+- **Muse** — the launcher runs `muse export --last` inside the container as a probe and passes `resume --last` when it finds a session for the working directory; when it finds none it falls back to a plain `muse` launch (bare `muse resume --last` would otherwise exit with "no retained sessions found for this workspace"). Muse's sessions are per container, so this resumes what that project's Muse container ran, not a Muse review made from its Claude or Codex container.
 
 The `codex exec ...` path (`--exec` / `-Exec`) stays non-resuming regardless of `--continue`, so one-shot tasks do not unexpectedly attach to prior interactive history.
 `--shell` / `-Shell` likewise ignores `--continue` — the container opens a plain zsh.
@@ -870,7 +876,7 @@ If you are using the profile shortcuts described below, the same script is expos
 
 ## Profile Shortcuts
 
-The repo ships a pair of shell libraries — `shell/powbox.sh` (bash/zsh) and `shell/powbox.ps1` (PowerShell) — that define all the short commands (`cc`, `cx`, `agent-prune`, `agent-list`, etc.). Dot-source or `source` the appropriate file from your shell profile and pull updates with `git pull`; there is nothing to copy-paste per release.
+The repo ships a pair of shell libraries — `shell/powbox.sh` (bash/zsh) and `shell/powbox.ps1` (PowerShell) — that define all the short commands (`cc`, `cx`, `cm`, `agent-prune`, `agent-list`, etc.). Dot-source or `source` the appropriate file from your shell profile and pull updates with `git pull`; there is nothing to copy-paste per release.
 
 Functions exposed by both libraries:
 
@@ -894,13 +900,13 @@ Both libraries honour the same variables:
 | Variable | Default | Effect |
 |---|---|---|
 | `POWBOX_ROOT` | auto-detected from the script's location | Path to your PowBox checkout. Only needed if auto-detection fails. |
-| `POWBOX_CD_AFTER_LAUNCH` | `1` | When `cc`/`cx` is called with an explicit project path, cd into that path after the container exits. Set to `0` (or `false`/`no`/`off`) to stay in the original directory. |
+| `POWBOX_CD_AFTER_LAUNCH` | `1` | When `cc`/`cx`/`cm` is called with an explicit project path, cd into that path after the container exits. Set to `0` (or `false`/`no`/`off`) to stay in the original directory. |
 | `POWBOX_MUSE_VERSION` | unset (`none`) | Standing opt-in for baking the optional Muse Code harness: `latest` or a full release id. Read by `build.sh`/`build.ps1` when no `--muse-version`/`-MuseVersion` is passed; when it is unset too, the build keeps whatever the existing `powbox-agent:latest` was built with. See [Optional third harness](#optional-third-harness-muse-code). |
 | `POWBOX_PODMAN` | `auto` | Whether to pass the host devices rootless Podman needs into the agent: `/dev/fuse` (fuse-overlayfs `overlay` storage driver; absence falls back to the slower `vfs`) and `/dev/net/tun` (nested-container networking; absence breaks default `podman run`). `auto` attaches each device when the launcher's host shell can see it; `on` forces both (use when the Docker daemon/VM has them but the host shell doesn't, e.g. Docker Desktop); `off` skips both. (`POWBOX_FUSE` is a deprecated alias for this variable.) |
 | `POWBOX_PG_RAM_SIZE` | `2g` | Size bound of the RAM-backed tmpfs at `/run/pg-dev-up` that `compose.shared.yml` gives every agent container, where `pg-dev-up` (in images built with the `full` layer set) keeps its non-durable test clusters; all clusters in the container share it, and pages count against memory only once written. Any tmpfs size (`512m`, `4g`); never `0`, which a tmpfs reads as unlimited. Read when the container is created, so a reused container keeps its old size, and one created before this mount existed puts its clusters on disk, until it is removed and recreated. |
 | `POWBOX_WSL_REGISTRY_STUB` | unset (stub on) | Set to `0` (exactly) to make the image's `reg.exe` stub answer Claude Code's Windows policy read as unreadable, which keeps the `rm`-prompt waiver off on a Docker Desktop (WSL2-kernel) host; read when the container is created, so a reused container keeps its old value until it is removed and recreated. See [`rm` prompts under bypass mode](#rm-prompts-under-bypass-mode). |
 
-Export/assign these before sourcing the library — or before calling `cc`/`cx` — to change behavior without editing the script.
+Export/assign these before sourcing the library — or before calling `cc`/`cx`/`cm` — to change behavior without editing the script.
 
 ### PowerShell
 
@@ -1094,7 +1100,7 @@ The run is layered: a hermetic tier of nine unit-suite entries (Stages 0a, 0b, 0
 An image built from a [layer set](#layer-sets) also runs the probes that set ships in `docker/layers/<set>/smoke-probes.txt` (Stage 1b), picked by the image's `powbox.layers.set` label; each committed set (`full`, `browser`) must keep that file, and a set of your own may delete it to opt out. The `pg-dev-up` and Podman stages run only when the image has `pg-dev-up` or `podman` on its `PATH` and are otherwise reported as not applicable, which is listed apart from skips and does not make the run partial; a presence probe, in the core list or in a set's probe file, is what fails an image that lost a tool it should have.
 Stages self-skip rather than fail when the host cannot provide what they need (no `/dev/net/tun`, no root-owned fixture, no `mount --bind` privilege), and five of the six — Stages 2 through 6 — can be skipped explicitly with `POWBOX_SMOKE_SKIP_DB`, `POWBOX_SMOKE_SKIP_PODMAN`, `POWBOX_SMOKE_SKIP_SELFHOSTED`, `POWBOX_SMOKE_SKIP_DIRMOUNT`, or `POWBOX_SMOKE_SKIP_WORKTREE_META` (PowerShell: `.\commands\smoke-test.ps1 -SkipDb -SkipPodman -SkipSelfHosted -SkipDirMount -SkipWorktreeMeta`); Stage 1 has no skip variable, being the presence sweep the later stages assume and the residue that remains when all five are set — an end-of-run banner lists the skips so a partial run is not reported as a full one, with a narrow exception the chapter below names. See [docs/smoke-tests.md](docs/smoke-tests.md) for the orientation the scripts do not give you: what each stage is for, which entries run the `/repo` source and which the baked artifact, which stages reach the network and what a failed pull or clone costs, and which self-skips the banner cannot see. For what an individual stage asserts, read that stage's script.
 
-After launching each agent at least once, `docker volume ls` should show one copy of the shared volumes `agent-gh-config` and `agent-zsh-history`, the per-container `agent-nm-<agent>-<project>` and `agent-wt-<agent>-<project>` volumes (for a dir-mounted JS/powbox project; a Go- or boundedly detected .NET-only repo gets only the latter, a non-dev folder neither, and `--isolated` an `agent-ws-<container>` volume instead), a per-container `agent-podman-<agent>-<project>` Podman store, plus separate `claude-config`, `codex-config` and `muse-config` volumes.
+After launching each agent at least once, `docker volume ls` should show one copy of the shared volumes `agent-gh-config` and `agent-zsh-history`, the per-container `agent-nm-<agent>-<project>` and `agent-wt-<agent>-<project>` volumes (for a dir-mounted JS/powbox project; a Go- or boundedly detected .NET-only repo gets only the latter, a non-dev folder neither, and `--isolated` an `agent-ws-<container>` volume instead), a per-container `agent-podman-<agent>-<project>` Podman store, an `agent-muse-<container>` session volume for each Muse container, plus separate `claude-config`, `codex-config` and `muse-config` volumes.
 
 ## Runtime Sanity Check
 
@@ -1207,15 +1213,19 @@ workflows keep cost proportional to the change:
   is the only CI check on `full`, the set Tier 1 never builds —
   plus `scripts/run-pure-shell-tests.sh`, which discovers and runs in parallel
   every native-Linux-hermetic `scripts/test-*.sh` source suite not explicitly
-  routed to the smoke test. The current 27-suite set is `test-agent-instructions.sh`,
+  routed to the smoke test. The current 32-suite set is `test-agent-instructions.sh`,
   `test-apt-get-wrapper.sh`, `test-claude-hook-skew.sh`,
   `test-context-mount-config.sh`, `test-detect-shadows.sh`,
-  `test-egress-allow-list.sh`,
-  `test-image-store-writer-gate.sh`, `test-launcher-tail-reread.sh`,
+  `test-egress-allow-list.sh`, `test-entrypoint-agent-registry.sh`,
+  `test-golangci-lint-wrapper.sh`,
+  `test-image-store-writer-gate.sh`, `test-launcher-muse.sh`,
+  `test-launcher-tail-reread.sh`,
   `test-launcher-volatile.sh`, `test-layer-sets.sh`,
+  `test-learnings-sweep-collect.sh`,
   `test-no-early-exit-pipes.sh`, `test-ownership-negative-control.sh`,
   `test-peer-review-run.sh`,
-  `test-podman-compose-healthcheck.sh`, `test-ps-docker-format.sh`,
+  `test-podman-compose-healthcheck.sh`, `test-podman-runtime-reset.sh`,
+  `test-ps-docker-format.sh`,
   `test-rm-prompt-bypass.sh`, `test-seed-marker-source.sh`,
   `test-sensitive-host-path.sh`, `test-shadow-mounts-chown.sh`,
   `test-shadow-refresh-guard.sh`, `test-smoke-probe-wrapper.sh`,

@@ -27,6 +27,7 @@ The container sets `push.useForceIfIncludes=true` (in `docker/shared/entrypoint-
 | `/home/node/.claude` | Claude config volume (`claude-config`); always mounted regardless of primary agent |
 | `/home/node/.codex` | Codex config volume (`codex-config`); always mounted regardless of primary agent |
 | `/home/node/.config/muse` | Muse Code config volume (`muse-config`): login, settings and the rendered instruction file; always mounted, used only by an image that bakes Muse |
+| `/home/node/.local/share/muse` | Muse Code's data directory (sessions and their index). A per-container volume (`agent-muse-<container>`) in a Muse container (`cm`); container-lifetime in a Claude or Codex container, where only Muse reviews write to it |
 | `/home/node/.agent-container/<agent>` | Per-agent image-baked seed assets (template, skills, statusline, build epoch); read via `AGENT_SEED_DIR` |
 | `/home/node/.config/gh` | Shared GitHub CLI auth volume |
 | `/workspace/<project-slug>/node_modules` | Per-container package volume (`agent-nm-<agent>-<project>`); dir-mounted JS/powbox projects only |

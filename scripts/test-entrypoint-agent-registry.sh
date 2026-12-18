@@ -258,6 +258,11 @@ fi
 if run without-muse PRIMARY_AGENT=agy -- agy; then
 	is "no agy baked, agy asked for: falls back to claude" "$(field primary)" "claude"
 	is "no agy baked, agy asked for: agy is not a peer" "$(field peer)" "codex"
+	if grep -q "PRIMARY_AGENT 'agy' is not baked into this image" "$ERR" && ! grep -q "can be called as a peer" "$ERR"; then
+		ok "no agy baked, agy asked for: the fallback says it is not baked, not that it can be called"
+	else
+		ko "no agy baked, agy asked for: expected the not-baked message alone, got: $(cat "$ERR")"
+	fi
 else
 	ko "no agy baked, agy asked for: the entrypoint exited non-zero"
 fi

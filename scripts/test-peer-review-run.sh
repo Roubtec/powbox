@@ -4293,19 +4293,25 @@ assert_eq "20k: the review of record is attempt two's" "$(cat "$(jqf "$RUN_RESUL
 # (21) agy — the optional Antigravity reviewer. A fake `agy` answers `--help`
 # and `login --status`, and for a review records its argv NUL-separated (the
 # prompt is an argument and may hold newlines), a copy of the settings file it
-# was given, and the update switch from its environment.
+# was given, the update switch from its environment, and what was on its stdin.
 #   21a  a signed-in review passes; the prompt is ONE argument attached to
-#        --print, the settings file is this attempt's own and restrains the
-#        run, no model is named, and the envelope's `response` is the review
+#        --print and nothing is on stdin, the settings file is this attempt's
+#        own and restrains the run without leaning on the user's saved
+#        settings, no model is named, and the envelope's `response` is the
+#        review
 #   21b  signed out → unavailable before agy is launched, and not retried
-#   21c  an environment credential skips the sign-in preflight
+#   21c  a GEMINI_API_KEY in the environment does not skip the sign-in
+#        preflight: `agy login --status` speaks for that route too
 #   21d  an envelope whose status is not SUCCESS is never a verdict
 #   21e  a prompt above the argv cap fails before anything is launched
 #   21f  an explicit --model is passed and reported
-#   21g  the settings file does not depend on the help probe; the optional
-#        flags do, and effort is reported null when it could not be applied
+#   21g  the settings file and --no-server do not depend on the help probe;
+#        the optional flags do, and effort is reported null when it could not
+#        be applied
 #   21h  agy's own sign-in wording on a failed run is unavailable, not failed
 #   21i  an issues verdict is reported as issues
+#   21j  that sign-in wording is matched for agy alone: on a failed muse run it
+#        stays `failed`
 unset GEMINI_API_KEY AGY_ADC_AUTH
 make_agy_fake() { # <case-dir> <body run after the call is recorded>
 	cat >"$1/bin/agy" <<AGYFAKE
@@ -4316,12 +4322,13 @@ if [ "\$1" = --help ]; then
 fi
 if [ "\$1" = login ] && [ "\$2" = --status ]; then
 	echo x >>"$1/status-calls"
-	if [ -e "$1/signed-out" ]; then echo "Error: not signed in; run 'agy login' to sign in"; exit 1; fi
+	if [ -e "$1/signed-out" ]; then echo "W0101 a log line that is not the reason"; echo "Error: not signed in; run 'agy login' to sign in"; exit 1; fi
 	exit 0
 fi
 n=\$(cat "$1/calls" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$1/calls"
 printf '%s\0' "\$@" >"$1/argv0.\$n"
 printf '%s' "\${AGY_CLI_DISABLE_AUTO_UPDATE:-unset}" >"$1/update-env.\$n"
+cat >"$1/stdin-seen.\$n"
 prev=""; for a in "\$@"; do [ "\$prev" = --settings ] && cp "\$a" "$1/settings-seen.\$n"; prev="\$a"; done
 envelope() { jq -cn --arg s "\$1" --arg r "\$2" '{conversation_id: "c1", status: \$s, response: \$r, num_turns: 1}'; }
 $2
@@ -4350,6 +4357,8 @@ assert_eq "21a: the envelope's response is the review" "$(cat "$(jqf "$RUN_RESUL
 assert_eq "21a: the sign-in was asked for once" "$(wc -l <"$d/status-calls" | tr -d ' ')" 1
 assert_eq "21a: the prompt is the first argument, attached to --print, byte for byte" "$(head -z -n 1 "$d/argv0.1" | tr -d '\0')" "--print=$(cat "$d/prompt.txt")"
 assert_absent "21a: nothing in the prompt was run by a shell" "$d/pwned"
+assert_eq "21a: stdin is empty, not the prompt" "$(wc -c <"$d/stdin-seen.1" | tr -d ' ')" 0
+assert_eq "21a: stdin is a regular file, not /dev/null" "$(find "$d/artifacts" -name agy-stdin -type f | wc -l | tr -d ' ')" 1
 agy_argv="$(agy_args "$d" 1)"
 assert_contains "21a: json envelope asked for" "$agy_argv" "--output-format
 json"
@@ -4367,6 +4376,8 @@ assert_eq "21a: MCP tools and URLs are denied" "$(jq -r '[.permissions.deny[] | 
 assert_eq "21a: only git subcommands are allowed" "$(jq -r '[.permissions.allow[] | select(startswith("command(git ") | not)] | length' "$d/settings-seen.1")" 0
 assert_eq "21a: nothing is allowed wholesale" "$(jq -r '[.permissions.allow[] | select(test("\\(\\*\\)"))] | length' "$d/settings-seen.1")" 0
 assert_eq "21a: the asking mode is pinned" "$(jq -r '.agentMode' "$d/settings-seen.1")" ""
+assert_eq "21a: the tool permission is pinned, not inherited" "$(jq -r '.toolPermission' "$d/settings-seen.1")" request-review
+assert_eq "21a: non-workspace access is pinned off" "$(jq -r '.allowNonWorkspaceAccess' "$d/settings-seen.1")" false
 
 d="$(new_case)"
 make_agy_fake "$d" "$AGY_PASS"
@@ -4377,6 +4388,7 @@ assert_eq "21b: signed out is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unava
 assert_eq "21b: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
 assert_eq "21b: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
 assert_contains "21b: the reason carries agy's own message" "$(jqf "$RUN_RESULT" .reason)" "not signed in; run 'agy login'"
+assert_not_contains "21b: the reason is agy's Error line, not a log line before it" "$(jqf "$RUN_RESULT" .reason)" "a log line"
 
 d="$(new_case)"
 make_agy_fake "$d" "$AGY_PASS"
@@ -4385,8 +4397,9 @@ export GEMINI_API_KEY=test-key
 # shellcheck disable=SC2046
 run "$d" $(std_args "$d" agy)
 unset GEMINI_API_KEY
-assert_eq "21c: an API key in the environment lets the review run" "$(jqf "$RUN_RESULT" .outcome)" passed
-assert_eq "21c: the stored sign-in is not asked about" "$([ -e "$d/status-calls" ] && echo asked || echo none)" none
+assert_eq "21c: an API key in the environment does not stand in for the sign-in check" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21c: agy is asked, once" "$(wc -l <"$d/status-calls" | tr -d ' ')" 1
+assert_eq "21c: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
 
 d="$(new_case)"
 # shellcheck disable=SC2016 # expanded by the fake, not here
@@ -4423,7 +4436,8 @@ unset AGY_HELP
 agy_argv="$(agy_args "$d" 1)"
 assert_eq "21g: a silent help probe still reviews" "$(jqf "$RUN_RESULT" .outcome)" passed
 assert_contains "21g: the settings file is passed without the probe's say-so" "$agy_argv" "--settings"
-assert_not_contains "21g: an unadvertised flag is not passed" "$agy_argv" "--no-server"
+assert_contains "21g: nor is --no-server left to the probe" "$agy_argv" "--no-server"
+assert_not_contains "21g: an unadvertised flag is not passed" "$agy_argv" "--disable-slash-commands"
 assert_not_contains "21g: nor an unadvertised effort" "$agy_argv" "--effort"
 assert_eq "21g: effort is reported as not applied" "$(jqf "$RUN_RESULT" .effort)" null
 
@@ -4442,10 +4456,10 @@ run "$d" $(std_args "$d" agy)
 assert_eq "21i: issues" "$(jqf "$RUN_RESULT" .outcome)" issues
 
 d="$(new_case)"
-make_muse_fake "$d" 'printf "VERDICT: PASS\n"; exit 0'
+make_muse_fake "$d" 'echo "error: authentication failed or timed out" >&2; exit 1'
 # shellcheck disable=SC2046
 run "$d" $(std_args "$d" muse)
-assert_eq "21j: muse is untouched by the agy sign-in wording rule" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_eq "21j: muse is untouched by the agy sign-in wording rule" "$(jqf "$RUN_RESULT" .outcome)" failed
 
 if [ "$fails" -ne 0 ]; then
 	echo "peer-review-run unit test: $fails/$checks checks FAILED." >&2

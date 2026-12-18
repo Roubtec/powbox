@@ -54,7 +54,7 @@ case " $ACTIVE_AGENTS " in
 *)
 	case " $OPTIONAL_AGENTS $PEER_ONLY_AGENTS " in
 	*" $PRIMARY_AGENT "*)
-		case " $PEER_ONLY_AGENTS " in
+		case " $PEER_AGENTS " in
 		*" $PRIMARY_AGENT "*)
 			echo "entrypoint-agent: PRIMARY_AGENT '$PRIMARY_AGENT' can be called as a peer but not launched; falling back to claude." >&2
 			;;
@@ -133,7 +133,7 @@ agent_env() {
 		AGENT_INSTRUCTION_FILE="AGENTS.md"
 		AGENT_LABEL="Antigravity CLI (Google) — optional; use it only when it is signed in"
 		# shellcheck disable=SC2016
-		AGENT_ONESHOT='One-shot: `agy -p <prompt> --output-format json --no-server < /dev/null` prints one JSON object whose `response` is the answer when its `status` is `SUCCESS` (leave out `--output-format json` for plain text). The prompt is an argument: there is no prompt file and nothing is read from stdin, so keep it well under 128 KB. Run it without `--dangerously-skip-permissions` for read-only work: a headless run then refuses shell commands and whatever else would need approval, and that flag is for a sub-task that must write. `--model <slug>` / `--effort <level>` pick strength (`agy models` lists the slugs). Preflight with `agy login --status` (non-zero exit = not signed in), because a signed-out `agy -p` waits a minute for a sign-in before it fails. Do not run `agy install` or `agy update`. powbox has not yet run this harness signed in, so check its first results with care.'
+		AGENT_ONESHOT='One-shot: `agy -p <prompt> --output-format json --no-server < /dev/null` prints one JSON object whose `response` is the answer when its `status` is `SUCCESS` (leave out `--output-format json` for plain text). `-p` takes the prompt as its own value, so keep it well under 128 KB. That raw form is not read-only, with or without `--dangerously-skip-permissions`: Google documents that a headless run with no mode set picks `auto` where it can, which edits workspace files and runs the commands it judges safe, and the flag only adds approval of everything else. For a review, or any other task that must not write, use `peer-review-run --provider agy`, whose settings file is what restrains it. `--model <slug>` / `--effort <level>` pick strength (`agy models` lists the slugs). Preflight with `agy login --status` (non-zero exit = no usable credential), because a signed-out `agy -p` with its stdin on `/dev/null` waits a minute for a sign-in before it fails. Do not run `agy install` or `agy update`. powbox has not yet run this harness signed in, so check its first results with care.'
 		;;
 	*)
 		echo "entrypoint-agent: unknown agent '$1'" >&2

@@ -107,7 +107,7 @@ Meta's [Muse Code](https://dev.meta.ai/docs/muse-code) CLI can be baked in as an
 It is off by default (`MUSE_VERSION=none`), because the single static binary adds about 0.5 GB to the image and is only useful with a Muse subscription or a Meta Model API key.
 An image that bakes it treats it like the other two: `cm` launches it as the primary agent (see [Launching Muse](#launching-muse) below), and a Claude or Codex session can ask it for a second opinion.
 An image built without it has no Muse anywhere, and `cm` refuses with the build command that adds it.
-An image that baked Muse before `cm` existed carries it for reviews only, so `cm` refuses that one too until `build.sh agent` (which keeps the baked release) rebuilds it.
+An image that baked Muse before `cm` existed carries it for reviews only, so `cm` refuses that one too until `build.sh agent` (which keeps the image's Muse version choice, `latest` or a pinned release) rebuilds it.
 
 Opt in once with `--muse-version` (`-MuseVersion` on `build.ps1`); the image then remembers the choice. A build that is not told otherwise reads what `powbox-agent:latest` was built with (its `powbox.muse.version` label) and keeps it, so every later `build.sh`, `agent-update` or `agent-full-rebuild` keeps Muse without a flag or a variable. The fallback order is: the flag, then `POWBOX_MUSE_VERSION` if exported, then the existing image's choice, then `none`:
 

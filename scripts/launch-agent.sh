@@ -1912,7 +1912,7 @@ if [ "$AGENT" = "muse" ] && docker image inspect powbox-agent:latest >/dev/null 
 	"" | "<no value>")
 		echo "Error: this agent image bakes Muse Code as a peer reviewer only: it was built before cm existed," >&2
 		echo "so it would set the container up for Claude instead of Muse." >&2
-		echo "Rebuild the agent image (the baked Muse release is kept), then relaunch:" >&2
+		echo "Rebuild the agent image (its Muse version choice is kept), then relaunch:" >&2
 		echo "  build.sh agent    # build.ps1 agent on Windows" >&2
 		exit 1
 		;;

@@ -14,7 +14,7 @@
 # - an image whose label is `none`, empty or missing is refused before any
 #   container is created, with the build command that adds Muse;
 # - an image that bakes Muse but predates `cm` (no powbox.muse.launchable label)
-#   is refused too, with the rebuild that keeps the baked release;
+#   is refused too, with the rebuild that keeps its Muse version choice;
 # - an image that bakes Muse gets a muse-<project> container, PRIMARY_AGENT=muse
 #   and the `muse --yolo` command;
 # - a Muse container, and no other agent's, mounts its own agent-muse-<container>

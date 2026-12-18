@@ -1789,7 +1789,7 @@ if ($Agent -eq "muse") {
     $museLaunchable = (@($museLaunchable) -join "`n").TrimEnd("`r", "`n")
     if ($museLaunchable -eq '' -or $museLaunchable -eq '<no value>') {
       Write-Error ("This agent image bakes Muse Code as a peer reviewer only: it was built before cm existed, so it " +
-        "would set the container up for Claude instead of Muse. Rebuild the agent image (the baked Muse release is " +
+        "would set the container up for Claude instead of Muse. Rebuild the agent image (its Muse version choice is " +
         "kept), then relaunch: build.ps1 agent  (build.sh agent on Linux/macOS).")
       exit 1
     }

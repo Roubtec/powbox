@@ -3,11 +3,11 @@
 # container: agent-nm-* (node_modules), agent-wt-* (worktrees + pnpm store),
 # agent-ws-* (the self-hosted per-instance workspace clone), agent-podman-*
 # (rootless Podman storage), and agent-muse-* (a Muse container's sessions) —
-# ALL keyed per container (agent + project) so a
-# project's Claude and Codex containers never share one (a shared writable
-# node_modules / pnpm store corrupts two live agents). Also offers the deprecated
-# shared agent-pnpm-store volume (the store is now per-container inside each
-# agent-wt-* volume). This is the Linux/macOS counterpart of prune-volumes.ps1.
+# ALL keyed per container (agent + project) so a project's Claude and Codex
+# containers never share one (a shared writable node_modules / pnpm store
+# corrupts two live agents). Also offers the deprecated shared agent-pnpm-store
+# volume (the store is now per-container inside each agent-wt-* volume). This is
+# the Linux/macOS counterpart of prune-volumes.ps1.
 set -euo pipefail
 
 # Parse flags. By default the removal is confirmed once interactively; --yes skips

@@ -76,9 +76,9 @@ foreach ($containerName in $containerNames) {
 [void]$expectedVolumes.Add("agent-podman-imagestore")
 
 # Candidates: agent-nm-* / agent-wt-* / agent-ws-* / agent-podman-* /
-# agent-muse-* (a Muse container's session history) plus the
-# deprecated shared store (agent-pnpm-store), which nothing mounts anymore now that
-# the store is per-container inside each agent-wt-* volume.
+# agent-muse-* (a Muse container's session history) plus the deprecated shared
+# store (agent-pnpm-store), which nothing mounts anymore now that the store is
+# per-container inside each agent-wt-* volume.
 $candidateVolumes = @(docker volume ls --format "{{.Name}}" | Where-Object { $_ -like 'agent-nm-*' -or $_ -like 'agent-wt-*' -or $_ -like 'agent-ws-*' -or $_ -like 'agent-podman-*' -or $_ -like 'agent-muse-*' -or $_ -eq 'agent-pnpm-store' })
 $pruneCandidates = @($candidateVolumes | Where-Object { -not $expectedVolumes.Contains($_) })
 

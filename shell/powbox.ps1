@@ -13,7 +13,7 @@
 # Behavior toggles (set before dot-sourcing, or before calling the function):
 #
 #   $env:POWBOX_CD_AFTER_LAUNCH  1 (default) = Set-Location into the project
-#                                dir after `cc`/`cx` returns when an explicit
+#                                dir after `cc`/`cx`/`cm` returns when an explicit
 #                                path was given
 #                                0           = stay in the original directory
 #
@@ -134,6 +134,51 @@ function cx {
     }
 }
 
+function cm {
+    param(
+        [string]$ProjectPath = (Get-Location).Path,
+        [switch]$Build,
+        [switch]$Detach,
+        [switch]$Shell,
+        [switch]$Persist,
+        [switch]$Resume,
+        [switch]$Continue,
+        [switch]$Volatile,
+        [string[]]$Ctx = @(),
+        [switch]$Isolated,
+        [string]$Repo = "",
+        [string]$Name = "",
+        [string]$Ref = "",
+        # -Fresh: documented alias for -Reclone (parity with bash --reclone | --fresh).
+        [Alias("Fresh")]
+        [switch]$Reclone
+    )
+    $launchParams = @{
+        ProjectPath = $ProjectPath
+        Build       = $Build
+        Detach      = $Detach
+        Shell       = $Shell
+        Persist     = $Persist
+        Resume      = $Resume
+        Continue    = $Continue
+        Volatile    = $Volatile
+        Isolated    = $Isolated
+        Repo        = $Repo
+        Name        = $Name
+        Ref         = $Ref
+        Reclone     = $Reclone
+    }
+    if ($PSBoundParameters.ContainsKey('Ctx') -and @($Ctx).Count -gt 0) {
+        $launchParams.Ctx = $Ctx
+    }
+    & "$env:POWBOX_ROOT\commands\muse-container.ps1" @launchParams
+    # In self-hosted (-Isolated) mode the positional is a repo spec, not a path, so
+    # never Set-Location into it.
+    if ($PSBoundParameters.ContainsKey('ProjectPath') -and -not $Isolated -and $? -and (_Powbox-ShouldCd)) {
+        Set-Location -LiteralPath $ProjectPath
+    }
+}
+
 function _Powbox-GetIsolatedByName {
     param(
         [string]$AgentPrefix,
@@ -142,7 +187,7 @@ function _Powbox-GetIsolatedByName {
 
     # Docker's name filter is a substring match, not an anchored prefix, so
     # name=claude- also matches a self-hosted codex-claude-... slug (and vice versa).
-    # Post-filter to a strict prefix so cci/cxi never pick up the other agent's
+    # Post-filter to a strict prefix so cci/cxi/cmi never pick up another agent's
     # container and report a false ambiguity or resume the wrong one.
     $cand = @(docker ps -a --filter "name=$AgentPrefix" --filter "label=powbox.self-hosted=true" --format "{{.Names}}" | Where-Object { $_ -and $_.StartsWith($AgentPrefix) })
     if ($cand.Count -eq 0) { return @() }
@@ -221,6 +266,14 @@ function cxi {
     _Powbox-ResumeIsolatedByName -AgentLabel "Codex" -AgentPrefix "codex-" -Shortcut "cx" -InstanceName $Name
 }
 
+function cmi {
+    param(
+        [Parameter(Mandatory=$true, Position=0)]
+        [string]$Name
+    )
+    _Powbox-ResumeIsolatedByName -AgentLabel "Muse" -AgentPrefix "muse-" -Shortcut "cm" -InstanceName $Name
+}
+
 function agent-prune-volumes {
     & "$env:POWBOX_ROOT\commands\prune-volumes.ps1" @args
 }
@@ -234,11 +287,11 @@ function _Powbox-ListExited {
         Where-Object { $_ -and $_.StartsWith($Prefix) })
 }
 
-# Every exited claude-*/codex- container name agent-prune-stopped would remove.
+# Every exited claude-*/codex-*/muse-* container name agent-prune-stopped would remove.
 # agent-prune feeds this to the volume prune so its -WhatIf preview does not count
 # those soon-to-be-removed containers' volumes as still-expected.
 function _Powbox-ListExitedAgent {
-    @(_Powbox-ListExited -Prefix "claude-") + @(_Powbox-ListExited -Prefix "codex-")
+    @(_Powbox-ListExited -Prefix "claude-") + @(_Powbox-ListExited -Prefix "codex-") + @(_Powbox-ListExited -Prefix "muse-")
 }
 
 function _Powbox-PruneExited {
@@ -268,12 +321,13 @@ function agent-prune-stopped {
     }
     _Powbox-PruneExited -Prefix "claude-" -DryRun $dryRun
     _Powbox-PruneExited -Prefix "codex-" -DryRun $dryRun
+    _Powbox-PruneExited -Prefix "muse-" -DryRun $dryRun
 }
 
 function agent-prune {
     # Forward flags to both halves so -WhatIf previews the whole operation and
     # -Yes/-Confirm apply to the volume prune. The stopped-container prune removes
-    # exited claude-*/codex- containers; capture their names first and hand them to
+    # exited claude-*/codex-*/muse-* containers; capture their names first and hand them to
     # the volume prune so its orphan calculation treats them as gone. Without this a
     # -WhatIf under-reports: the exited containers are still present (the preview
     # didn't remove them), so prune-volumes counts their full-name-keyed
@@ -356,11 +410,11 @@ function agent-image-info {
     }
     Write-Host ("  codex:        {0}  (codex {1})" -f (_Powbox-NormLabel $p[1]), (_Powbox-NormLabel $p[3]))
     Write-Host ("  claude/top:   {0}  (claude {1})" -f (_Powbox-NormLabel $p[2]), (_Powbox-NormLabel $p[4]))
-    # Muse Code is an opt-in peer reviewer copied in above Claude; it has no
+    # Muse Code is an opt-in harness copied in above Claude; it has no
     # powbox commit of its own, so only the release it was built with is shown.
     $museVer = if ($p.Count -gt 8) { $p[8] } else { "" }
     if ($museVer -and $museVer -ne '<no value>' -and $museVer -ne 'none') {
-        Write-Host ("  muse:         {0}  (optional reviewer)" -f $museVer)
+        Write-Host ("  muse:         {0}  (optional harness)" -f $museVer)
     }
     $head = git -C $env:POWBOX_ROOT rev-parse --short HEAD 2>$null
     if ($LASTEXITCODE -eq 0 -and $head) {
@@ -735,8 +789,12 @@ function cx-list {
     _Powbox-AgentList -Filters @("--filter", "name=codex-")
 }
 
+function cm-list {
+    _Powbox-AgentList -Filters @("--filter", "name=muse-")
+}
+
 function agent-list {
-    _Powbox-AgentList -Filters @("--filter", "name=claude-", "--filter", "name=codex-")
+    _Powbox-AgentList -Filters @("--filter", "name=claude-", "--filter", "name=codex-", "--filter", "name=muse-")
 }
 
 function agent-volumes {

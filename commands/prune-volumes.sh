@@ -40,7 +40,7 @@ EOF
 done
 
 # When invoked via `agent-prune`, the stopped-container prune removes exited
-# claude-*/codex- containers before us. In a real run they are already gone from
+# claude-*/codex-*/muse-* containers before us. In a real run they are already gone from
 # `docker ps -a` here, but in a --dry-run nothing was removed, so agent-prune
 # passes their names in POWBOX_PRUNE_REMOVED_CONTAINERS and we treat them as
 # already-removed — otherwise the preview would count their full-name-keyed
@@ -56,7 +56,7 @@ if [ -n "${POWBOX_PRUNE_REMOVED_CONTAINERS:-}" ]; then
 	EOF
 fi
 
-# Collect expected (protected) volumes from all existing claude-*/codex-*
+# Collect expected (protected) volumes from all existing claude-*/codex-*/muse-*
 # containers by deriving them from each container's ACTUAL mounts, not by
 # constructing agent-{nm,wt,ws,podman}-<name> from the container name. The
 # name-construction approach over-expected volumes a container does not really
@@ -82,7 +82,7 @@ while IFS= read -r name; do
 		[ "$name" = "$removed" ] && continue 2
 	done
 	case "$name" in
-	claude-* | codex-*) ;;
+	claude-* | codex-* | muse-*) ;;
 	*) continue ;;
 	esac
 	# `docker inspect` emits one mount Name per line (bind mounts render an empty
@@ -96,7 +96,7 @@ while IFS= read -r name; do
 			;;
 		esac
 	done < <(docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' "$name" 2>/dev/null)
-done < <(docker ps -a --filter "name=claude-" --filter "name=codex-" --format "{{.Names}}")
+done < <(docker ps -a --filter "name=claude-" --filter "name=codex-" --filter "name=muse-" --format "{{.Names}}")
 
 # The global shared image store is infra shared by every container (like the
 # config volumes), not a per-container store — it matches the agent-podman-*

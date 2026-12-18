@@ -125,9 +125,9 @@ while IFS= read -r line || [ -n "$line" ]; do
 	esac
 	printf '%s\n' "$line" >>"$SUT"
 done <"$ENTRYPOINT"
-# Three references: the two setup hooks and the core it execs.
-if [ "$relocated" -ne 3 ] || grep -q '/usr/local/bin/' "$SUT"; then
-	echo "FATAL: expected to relocate exactly three /usr/local/bin/ references in $ENTRYPOINT, relocated $relocated; refusing to run an entrypoint that could reach the real hooks." >&2
+# Four references: the three setup hooks and the core it execs.
+if [ "$relocated" -ne 4 ] || grep -q '/usr/local/bin/' "$SUT"; then
+	echo "FATAL: expected to relocate exactly four /usr/local/bin/ references in $ENTRYPOINT, relocated $relocated; refusing to run an entrypoint that could reach the real hooks." >&2
 	exit 1
 fi
 
@@ -140,6 +140,7 @@ run_entrypoint() {
 	if ! env -u "$VAR" -u "$CFC" -u PRIMARY_AGENT \
 		CLAUDE_CONFIG_DIR="$WORK_ROOT/claude-config" \
 		CODEX_CONFIG_DIR="$WORK_ROOT/codex-config" \
+		XDG_CONFIG_HOME="$WORK_ROOT/xdg-config" \
 		RM_BYPASS_TEST_OUT="$out" \
 		"$@" bash "$SUT" claude --dangerously-skip-permissions </dev/null >/dev/null 2>&1; then
 		ko "$label: the entrypoint exited non-zero"

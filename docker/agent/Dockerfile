@@ -17,11 +17,12 @@
 # layer set is selected (scripts/build-image.{sh,ps1} pass BASE_IMAGE).
 ARG BASE_IMAGE=powbox-agent-base:latest
 
-# --- Muse Code fetch stage (opt-in peer reviewer) -----------------------------
-# Meta's Muse Code CLI is an OPTIONAL third harness, baked only as a peer
-# reviewer: MUSE_VERSION defaults to `none`, which leaves /out empty so the COPY
-# further down adds nothing and the image carries no `muse` at all. Opting in
-# costs ~0.5 GB (one statically linked binary), which is why it is not a default.
+# --- Muse Code fetch stage (opt-in third harness) -----------------------------
+# Meta's Muse Code CLI is an OPTIONAL third harness: MUSE_VERSION defaults to
+# `none`, which leaves /out empty so the COPY further down adds nothing and the
+# image carries no `muse` at all. Opting in costs ~0.5 GB (one statically linked
+# binary), which is why it is not a default. Where it is baked it is a full
+# harness: launchable as the primary agent (`cm`) and callable as a peer.
 #
 # It is fetched in its own stage rather than in a RUN of the main chain so its
 # cost is keyed on MUSE_VERSION and the base image alone: this stage's cache does
@@ -189,7 +190,7 @@ RUN curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --http1.1 -o /tmp/cl
     && rm /tmp/claude-install.sh
 RUN rm -rf /home/node/.claude/downloads
 
-# --- Muse Code (optional peer reviewer; see the muse-fetch stage) ------------
+# --- Muse Code (optional third harness; see the muse-fetch stage) ------------
 # Copies nothing when MUSE_VERSION=none. --link keeps this layer independent of
 # the ones under it, so a Claude or Codex bump reuses it as-is instead of
 # re-materializing ~0.5 GB. The config directory is created here so the
@@ -217,6 +218,11 @@ RUN mkdir -m 700 -p /home/node/.config/muse
 COPY --chown=node:node .powbox-staging/agent.md.tmpl /home/node/.agent-container/claude/agent.md.tmpl
 COPY --chown=node:node docker/claude/agent-container/ /home/node/.agent-container/claude/
 COPY --chown=node:node .powbox-staging/agent.md.tmpl /home/node/.agent-container/codex/agent.md.tmpl
+# Muse's seed directory holds only the instruction template and the build
+# stamps. It is created whether or not the opt-in binary is baked (a few
+# kilobytes), so opting in later changes no layer but the binary's own;
+# entrypoint-agent.sh runs the Muse hook only where `muse` is on PATH.
+COPY --chown=node:node .powbox-staging/agent.md.tmpl /home/node/.agent-container/muse/agent.md.tmpl
 
 # The Codex seed dir's skills come ENTIRELY from Roubtec/agent-skills
 # (codex/dev-skills/skills/ — the shared dev-workflow skills plus the relocated
@@ -259,8 +265,8 @@ ARG POWBOX_COMMIT=unknown
 ARG POWBOX_COMMIT_CODEX=unknown
 ARG POWBOX_COMMIT_BASE=unknown
 ARG AGENT_SKILLS_COMMIT=unknown
-RUN date +%s%N | tee /home/node/.agent-container/claude/build-epoch /home/node/.agent-container/codex/build-epoch >/dev/null \
-    && printf '%s\n' "${POWBOX_COMMIT}" | tee /home/node/.agent-container/claude/build-commit /home/node/.agent-container/codex/build-commit >/dev/null \
+RUN date +%s%N | tee /home/node/.agent-container/claude/build-epoch /home/node/.agent-container/codex/build-epoch /home/node/.agent-container/muse/build-epoch >/dev/null \
+    && printf '%s\n' "${POWBOX_COMMIT}" | tee /home/node/.agent-container/claude/build-commit /home/node/.agent-container/codex/build-commit /home/node/.agent-container/muse/build-commit >/dev/null \
     && mkdir -p /home/node/.powbox \
     && printf '%s\n' "${POWBOX_COMMIT_BASE}" > /home/node/.powbox/base.commit \
     && printf '%s\n' "${POWBOX_COMMIT}" > /home/node/.powbox/claude.commit \
@@ -301,6 +307,7 @@ COPY --chmod=755 \
     docker/shared/entrypoint-agent.sh \
     docker/shared/entrypoint-claude-hook.sh \
     docker/shared/entrypoint-codex-hook.sh \
+    docker/shared/entrypoint-muse-hook.sh \
     docker/shared/seed-skills.sh \
     docker/shared/seed-claude-plugins.sh \
     docker/shared/sync-codex-skills.sh \

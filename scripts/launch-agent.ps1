@@ -1,6 +1,6 @@
 ﻿param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet("claude", "codex")]
+  [ValidateSet("claude", "codex", "muse")]
   [string]$Agent,
   [string]$ProjectPath = ".",
   [switch]$Build,
@@ -1765,6 +1765,25 @@ if ($containerExists) {
 # exited), i.e. exactly when a clone would run. Skipped when the image is absent -
 # that is a missing-image problem the build/compose flow handles, not a stale base.
 # A pre-label image also lacks it and is correctly rejected: it cannot self-host.
+# Muse Code is an opt-in build input (MUSE_VERSION, default none), so the image
+# may not carry it. The entrypoint would then fall back to Claude's setup and
+# the container would die on a missing `muse`; say what to build instead. Like
+# the self-hosted guard below, this is reached only on the create/recreate path
+# and is skipped when the image is absent.
+if ($Agent -eq "muse") {
+  docker image inspect powbox-agent:latest *> $null
+  if ($LASTEXITCODE -eq 0) {
+    $museBaked = docker image inspect powbox-agent:latest --format '{{ index .Config.Labels `powbox.muse.version` }}' 2>$null
+    $museBaked = (@($museBaked) -join "`n").TrimEnd("`r", "`n")
+    if ($museBaked -eq '' -or $museBaked -eq 'none' -or $museBaked -eq '<no value>') {
+      Write-Error ("This agent image carries no Muse Code, so there is nothing for cm to launch. Muse is an opt-in " +
+        "build input. Add it, then relaunch: build.ps1 agent -MuseVersion latest  (build.sh agent --muse-version " +
+        "latest on Linux/macOS).")
+      exit 1
+    }
+  }
+}
+
 if ($Isolated) {
   docker image inspect powbox-agent:latest *> $null
   if ($LASTEXITCODE -eq 0) {
@@ -1808,6 +1827,22 @@ elseif ($Agent -eq "claude") {
   }
   else {
     $command = @("claude", "--dangerously-skip-permissions")
+  }
+}
+elseif ($Agent -eq "muse") {
+  if ($Continue) {
+    # `muse resume --last` exits with "no retained sessions found for this
+    # workspace" instead of starting a fresh session, so probe first.
+    # `muse export --last --out <file>` is the non-interactive form of the same
+    # lookup: it exits non-zero when this workspace has no retained session and
+    # never opens the session picker when given --out. The export itself is
+    # discarded. Muse keeps sessions under ~/.local/share/muse, which is
+    # container-lifetime, so this resumes within one container only.
+    $continueCheck = 'probe=$(mktemp -d) || exec muse --yolo; if muse export --last --out "$probe/session.json" </dev/null >/dev/null 2>&1; then rm -rf "$probe"; exec muse resume --last --yolo; else rm -rf "$probe"; exec muse --yolo; fi'
+    $command = @("sh", "-c", $continueCheck)
+  }
+  else {
+    $command = @("muse", "--yolo")
   }
 }
 else {

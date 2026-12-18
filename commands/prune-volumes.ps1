@@ -8,11 +8,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$containerNames = @(docker ps -a --filter "name=claude-" --filter "name=codex-" --format "{{.Names}}")
+$containerNames = @(docker ps -a --filter "name=claude-" --filter "name=codex-" --filter "name=muse-" --format "{{.Names}}")
 $expectedVolumes = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 # When invoked via `agent-prune`, the stopped-container prune removes exited
-# claude-*/codex- containers before us. In a real run they are already gone from
+# claude-*/codex-*/muse-* containers before us. In a real run they are already gone from
 # `docker ps -a` here, but in a -WhatIf preview nothing was removed, so agent-prune
 # passes their names in POWBOX_PRUNE_REMOVED_CONTAINERS and we treat them as
 # already-removed — otherwise the preview would count their full-name-keyed
@@ -55,7 +55,7 @@ foreach ($containerName in $containerNames) {
         continue
     }
 
-    if ($containerName -like 'claude-*' -or $containerName -like 'codex-*') {
+    if ($containerName -like 'claude-*' -or $containerName -like 'codex-*' -or $containerName -like 'muse-*') {
         # `docker inspect` emits one mount Name per line (bind mounts render an
         # empty Name, skipped below; anonymous volumes carry a hex name that never
         # matches the agent-* prefixes). stderr is dropped so a container that

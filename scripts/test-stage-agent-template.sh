@@ -183,7 +183,7 @@ printf '%s\n' 'Cache in $HOME/.cache, never `${PATH}` or $1.' 'Config: ${AGENT_C
 stage_both "notes with \$" "$root" demo
 assert_same_file "notes with \$: staged verbatim" "$(staged "$root")" \
 	"$(expected "$root" demo 'Cache in $HOME/.cache, never `${PATH}` or $1.'$'\n''Config: ${AGENT_CONFIG_DIR}; peers: $AGENT_PEERS; name: ${AGENT_NAME}.')"
-for hook in entrypoint-claude-hook.sh entrypoint-codex-hook.sh; do
+for hook in entrypoint-claude-hook.sh entrypoint-codex-hook.sh entrypoint-muse-hook.sh; do
 	assert_eq "$hook still renders with exactly the four documented names" \
 		"$(sed -n "s/^[[:space:]]*envsubst '\([^']*\)'.*/\1/p" "$ROOT_DIR/docker/shared/$hook")" \
 		'${AGENT_NAME} ${AGENT_AUTONOMY_FLAG} ${AGENT_CONFIG_DIR} ${AGENT_PEERS}'

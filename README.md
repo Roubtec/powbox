@@ -101,11 +101,12 @@ Examples:
 ./build.sh agent --muse-version latest
 ```
 
-### Optional third harness: Muse Code (reviewer only)
+### Optional third harness: Muse Code
 
-Meta's [Muse Code](https://dev.meta.ai/docs/muse-code) CLI can be baked in as an optional peer reviewer beside Claude and Codex.
+Meta's [Muse Code](https://dev.meta.ai/docs/muse-code) CLI can be baked in as an optional third harness beside Claude and Codex.
 It is off by default (`MUSE_VERSION=none`), because the single static binary adds about 0.5 GB to the image and is only useful with a Muse subscription or a Meta Model API key.
-It is never a primary agent: there is no `muse` launcher, setup hook or skill palette, only a binary a Claude or Codex session can ask for a second opinion.
+An image that bakes it treats it like the other two: `cm` launches it as the primary agent (see [Launching Muse](#launching-muse) below), and a Claude or Codex session can ask it for a second opinion.
+An image built without it has no Muse anywhere, and `cm` refuses with the build command that adds it.
 
 Opt in once with `--muse-version` (`-MuseVersion` on `build.ps1`); the image then remembers the choice. A build that is not told otherwise reads what `powbox-agent:latest` was built with (its `powbox.muse.version` label) and keeps it, so every later `build.sh`, `agent-update` or `agent-full-rebuild` keeps Muse without a flag or a variable. The fallback order is: the flag, then `POWBOX_MUSE_VERSION` if exported, then the existing image's choice, then `none`:
 
@@ -127,13 +128,28 @@ When the stable channel cannot be read, the row shows the latest release as unkn
 The binary is fetched in its own build stage, verified against the size-and-sha256 release manifest, and copied in above the Claude layer, so a Claude or Codex bump never downloads it again and a Muse bump never reinstalls them.
 
 After the first launch of a Muse-enabled image, log in once from any container shell with `muse login` (a device-code flow: approve the printed code in a browser on any machine).
-The login and Muse's settings live on the shared `muse-config` volume (`/home/node/.config/muse`), so every container and both agents reuse it; `META_API_KEY`, when exported on the host, is passed through and outranks the stored login.
+The login and Muse's settings live on the shared `muse-config` volume (`/home/node/.config/muse`), so every container and every agent reuses it; `META_API_KEY`, when exported on the host, is passed through and outranks the stored login.
 Muse's own session logs under `~/.local/share/muse` are container-lifetime by design.
 Contributor mode (Meta may train on your content in exchange for a larger allowance) follows whatever you saved in Muse's own `/settings`; powbox does not override it.
 A headless `muse exec` writes to the checkout without asking unless it is told otherwise, so the raw one-shot form the agents are given is `muse exec --prompt-file <file> --disable-write --no-foreign-personal-context < /dev/null`: no file-writing tools and a read-only instruction, with the shell still available for `git show`. That is strong encouragement rather than an enforced sandbox.
 On plans that include it, `--model muse-wonder-full-1.0` selects the stronger model; `muse-wonder-1.0` is the default and the fallback.
 `peer-review-run --provider muse` wraps all of that behind the same result contract as the other two reviewers: it passes those flags, prefers `muse-wonder-full-1.0` and spends its next attempt on `muse-wonder-1.0` when the plan lacks the former (also at `--attempts 1`), and reports a logged-out or exhausted account as `unavailable`, as it does an account whose model catalog comes back empty (`model catalog has no visible models`): `muse usage` can succeed while Meta serves that login no models from the network it runs on, and then no model, the fallback included, will run. When Muse's settings name a forward proxy, the helper probes it first and reports an unreachable one as `unavailable` within seconds, because `muse exec` itself keeps retrying such a proxy for many minutes. Export `MUSE_CONTRIBUTOR_MODE=0` or `=1` to override Contributor mode for one run without touching the saved setting.
-[docs/muse-code-notes.md](docs/muse-code-notes.md) keeps the field notes: how to tell the `unavailable` causes apart, the network-filtered model catalog, the settings file, and headless `muse exec` pitfalls.
+[docs/muse-code-notes.md](docs/muse-code-notes.md) keeps the field notes: how to tell the `unavailable` causes apart, the network-filtered model catalog, the settings file, headless `muse exec` pitfalls, and what Muse reads when it runs as the primary agent.
+
+#### Launching Muse
+
+`cm` is to Muse what `cc` and `cx` are to Claude and Codex: it starts a `muse-<project>` container whose session is `muse --yolo` (approvals and Muse's own sandbox off, the workspace trusted; the container and its firewall are the boundary, as for the other two).
+It takes the same flags, apart from the Codex-only `--exec`, and has the same companions: `cmi <name>` resumes a named self-hosted instance and `cm-list` lists Muse containers.
+Log in once with `muse login` from any container shell (`cm --shell` works before the first login); the login is shared with every other container through the `muse-config` volume.
+
+At startup the entrypoint renders the same container instruction file the other agents get to `~/.config/muse/AGENTS.md`, which Muse reads as its user-level rules in every session.
+While that file exists Muse no longer falls back to another harness's personal rules (`~/.claude/CLAUDE.md`), which would tell it that it is Claude.
+A rules file you had already created there (Muse's `/rules import` writes to that path) is kept once as `AGENTS.md.pre-powbox.bak` before the first render; like the other agents' instruction files, the rendered one is powbox's to rewrite at each image update.
+The file lives on the shared volume, so a Muse peer review reads it too.
+
+Muse needs no skill palette of its own: it reads `~/.agents/skills`, where the Codex palette is seeded, as user skills, so the `dev-skills` workflows are there, in their Codex wording.
+`cm --continue` resumes the latest session for the folder when one exists and starts a fresh one otherwise.
+Muse keeps sessions under `~/.local/share/muse`, which is not on a volume, so that works within one container's lifetime and not after the container is recreated.
 
 ### Layer sets
 
@@ -361,9 +377,9 @@ Agent-specific state volumes remain separate, and both are always mounted regard
 
 - `claude-config` → `/home/node/.claude`
 - `codex-config` → `/home/node/.codex`
-- `muse-config` → `/home/node/.config/muse` (login and settings of the optional [Muse Code reviewer](#optional-third-harness-muse-code-reviewer-only); mounted on every image, empty unless you opted in)
+- `muse-config` → `/home/node/.config/muse` (login, settings and rendered instruction file of the optional [Muse Code harness](#optional-third-harness-muse-code); mounted on every image, empty unless you opted in)
 
-`cc` and `cx` still produce distinct, separately-resumable containers per project — the launcher selects the primary agent via `PRIMARY_AGENT` and keeps the per-agent container-name prefix (`claude-` / `codex-`), so Claude and Codex sessions on the same repo never collide.
+`cc` and `cx` still produce distinct, separately-resumable containers per project — the launcher selects the primary agent via `PRIMARY_AGENT` and keeps the per-agent container-name prefix (`claude-` / `codex-`, and `muse-` for `cm`), so sessions of different agents on the same repo never collide.
 
 Both API keys are always passed through to the container — `OPENAI_API_KEY` for Codex and the optional `ANTHROPIC_API_KEY` for Claude — so that whichever agent is primary, a delegated peer invocation of the other agent can still authenticate.
 Codex requires `OPENAI_API_KEY` set on the host before launching (interactively or headless); Claude optionally accepts `ANTHROPIC_API_KEY`. The key is not a *standby* credential waiting for the OAuth session to lapse: Claude Code checks `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` ahead of the stored login with no fall-through, so headless `claude -p` uses a key that merely carries a value — which is exactly why `peer-review-run` clears all three with `env -u` when it wants the subscription session. An interactive session additionally asks you to approve a detected key, so there it wins only once approved.
@@ -410,7 +426,7 @@ This is intended for delegated sub-tasks such as asking the other agent for an i
 
 The peer runs against its own seeded config (login, skills, instruction file) and shares the same `/workspace` tree — the host bind mount in dir-mounted mode, the per-instance workspace volume under [`--isolated`](#self-hosted-mode---isolated) — so it sees the same files.
 The in-container instruction file (`CLAUDE.md` for Claude, `AGENTS.md` for Codex) renders a "Delegating to another agent" section listing each peer's executable and autonomy flag (e.g. `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`), its non-interactive one-shot form, and the best-effort semantics for delegated opinions (missing binary / failed login / exhausted usage = no opinion, not an error). Every printed one-shot form ends in `< /dev/null`, so it is safe to start as a background command exactly as written: `codex exec` reads a piped stdin into its prompt and never starts while that stdin stays open, and `claude -p` waits on it before starting. The same section names `peer-review-run` (below) as the way to run a delegated review, says to stop a peer by waiting on the helper or on a recorded PID rather than by a process-name pattern, and warns that a reviewer cannot be relied on to reach the network, so PR threads, CI logs and anything else fetched belong in its prompt.
-An image built with the optional [Muse Code reviewer](#optional-third-harness-muse-code-reviewer-only) lists `muse` there as a third, peer-only entry.
+An image built with the optional [Muse Code harness](#optional-third-harness-muse-code) lists `muse` there as a third entry, and a Muse session gets the same section listing Claude and Codex.
 
 For the specific case of a **delegated peer review**, the baked `peer-review-run` helper (on `PATH`) wraps that invocation in one bidirectional, provider-neutral command: `peer-review-run --provider <claude|codex|muse> --worktree <ABS_DIR> --prompt-file <FILE> --artifact-root <ABS_DIR> [--base <REF>] [--timeout <SECONDS>] [--attempts <N>] [--model <ID>] [--effort <LEVEL>]` runs the opposite agent read-only against a worktree with a literal (stdin-fed) prompt, supervises its process group under a timeout, retries a transient failure within an attempt budget (`--attempts`, two by default) — the supervised deadline itself counts as transient, so at that default a first `timeout` spends the second of the two allowed attempts in a fresh attempt directory, and a last attempt that also runs out of time stays `timeout` rather than collapsing into `failed`, with `attempts`/`retried`/`reason` carrying the exhaustion; every route into that second attempt — the non-timeout transient retry, the timeout retry, the retry of an empty final message after streamed Codex progress, the verdict restate request (see "Relaying the peer's prose" below), and the Claude login-to-env-credential fallback — shares ONE precondition rather than differing, namely that the finished attempt's own reap CONFIRMED its process tree was gone, so where it could not the run returns at one attempt instead of starting a second peer beside a process known to be live, keeping the outcome that attempt earned (`failed`, `timeout`, `unavailable`, `forfeited`) and stating the suppression in `reason`; for the fallback, which is the route that costs a recoverable path, that reason also says the env credential was never tried, so it does not read as both credentials failing — and prints one versioned JSON result (`schema powbox.peer-review-run/v1`) whose `outcome` is `passed | issues | unavailable | timeout | forfeited | failed`. **Budgeting the wait.** `--timeout` is per attempt and `--attempts` (1 to 5, default 2) sets how many there may be, so a caller that waits for the helper in one blocking call must size that wait for every attempt running to its deadline: `attempts × (timeout + ~5s to reap) + ~10s for the capability probe`. Agent harnesses cap a foreground tool call (Claude Code's Bash tool at 600 seconds), and a helper killed by that cap emits no result and may leave its provider running. Under a 600-second cap that means `--attempts 2 --timeout 260`, `--attempts 1 --timeout 540` for a slow reviewer (a retry restarts the review from nothing, so one long attempt serves it better than two short ones), or `--attempts 3 --timeout 170` for a flaky one; the default `--timeout 900` fits no such cap and is for callers that wait without one. At `--attempts 1` the formula leaves out the refused launch that precedes a fallback: providers refuse a credential or a model within seconds, but nothing bounds that launch below the timeout, so a caller that needs a hard limit budgets for two launches. At `--attempts 1` the Claude credential fallback and the Muse model fallback are still taken once, since each relaunches the same review on what the account does have rather than retrying a failure. The verdict restate request leaves the formula as it is: it is one of the counted attempts, runs under `min(--timeout, 120s)`, and is never taken beyond the budget, so `--attempts 1` forgoes it. A clean exit with an empty final message is retried like a transient failure only when the provider streamed progress first (Codex, `liveProgress: true`), where progress means a work event: a top-level `item.*` event in the `--json` stream, not the `thread.started`/`turn.started` lines Codex writes on launch, so a Codex reply that was empty before any work began is not retried; an empty reply from a buffered provider is still forfeited at once, and an empty reply that exhausts the budget stays `forfeited` rather than becoming `failed`. Review strength is pinned per invocation rather than inherited — `--effort` defaults to `high` for both providers and `--model` to `opus` for claude — because the shared Claude/Codex config volumes are rewritten by every container's `/model`, so an unpinned peer reviewed at whatever tier someone last selected elsewhere. `--effort` accepts `low|medium|high|xhigh|max` (`max` is claude-only), and an empty `--effort` — what forwarding an unset variable produces — is treated as an omission and resolves to that `high` default rather than being rejected as a level outside the set; an empty `--model` is instead a usage error, because its omission paths read the shared mutable state above while the effort default is a fixed floor. The result echoes the `model` and `effort` actually used, so a caller can verify the pin instead of assuming it. It owns the artifact/prompt/cleanup mechanics peer loops used to hand-write; a peer result supplements but does not replace a fresh reviewer, and no peer opinion is required for publication. Details and the `agent-skills` adoption boundary: [docs/architecture.md](docs/architecture.md) → "Rules the file map does not state".
 
@@ -779,7 +795,7 @@ The `node` user cannot invoke arbitrary commands as root (sudo is scoped), but a
 The user-facing command surface lives at the repo root and in `commands/`:
 
 - `build.sh` and `build.ps1` at the repo root for image builds
-- `commands/claude-container.*` and `commands/codex-container.*` for launches
+- `commands/claude-container.*`, `commands/codex-container.*` and `commands/muse-container.*` for launches
 - `commands/smoke-test.*` for smoke-testing the unified agent image
 - `commands/prune-volumes.*` for orphaned `agent-nm-*` / `agent-wt-*` / `agent-ws-*` / `agent-podman-*` cleanup
 - `commands/reset-claude-history.*` for wiping Claude session history from the shared `claude-config` volume
@@ -803,7 +819,7 @@ With other flags:
 
 ## Resuming Sessions
 
-Session resumption is opt-in via `--continue` / `-Continue` on `cc` and `cx` (and on the underlying `commands/*-container.*` scripts).
+Session resumption is opt-in via `--continue` / `-Continue` on `cc`, `cx` and `cm` (and on the underlying `commands/*-container.*` scripts).
 Without the flag, both agents start a fresh session — useful because resumed sessions inherit the prior run's inference-duration stats and other counters that `/clear` does not reset.
 Pass the flag when you want to pick up an interrupted session (for example after a forced reboot or crash).
 
@@ -858,9 +874,9 @@ The repo ships a pair of shell libraries — `shell/powbox.sh` (bash/zsh) and `s
 
 Functions exposed by both libraries:
 
-- `cc`, `cx` — launch Claude or Codex in the current directory (or a given path), forwarding every flag to the underlying `commands/*-container.*` script. Add `--isolated`/`-Isolated` (with a repo positional or `--repo`/`-Repo`) for [self-hosted mode](#self-hosted-mode---isolated); the positional is then a repo spec, not a path, so the cd-after-launch is suppressed
-- `cci`, `cxi` — resume a named self-hosted Claude or Codex instance by `--name`/`-Name` alone, using the stored repo label to reconstruct the isolated launch; if the name is ambiguous across repos, they list the matches and stop
-- `cc-list`, `cx-list`, `agent-list` — list agent containers (self-hosted ones get a trailing `[self-hosted name=… repo=… ref=…]` marker so you can resume an instance by its `--name` without an inspect)
+- `cc`, `cx`, `cm` — launch Claude, Codex or Muse (where the image [bakes it](#optional-third-harness-muse-code)) in the current directory (or a given path), forwarding every flag to the underlying `commands/*-container.*` script. Add `--isolated`/`-Isolated` (with a repo positional or `--repo`/`-Repo`) for [self-hosted mode](#self-hosted-mode---isolated); the positional is then a repo spec, not a path, so the cd-after-launch is suppressed
+- `cci`, `cxi`, `cmi` — resume a named self-hosted Claude, Codex or Muse instance by `--name`/`-Name` alone, using the stored repo label to reconstruct the isolated launch; if the name is ambiguous across repos, they list the matches and stop
+- `cc-list`, `cx-list`, `cm-list`, `agent-list` — list agent containers (self-hosted ones get a trailing `[self-hosted name=… repo=… ref=…]` marker so you can resume an instance by its `--name` without an inspect)
 - `agent-volumes` — list agent-related Docker volumes
 - `agent-prune-stopped`, `agent-prune-volumes`, `agent-prune` — cleanup helpers
 - `agent-check-updates` — compare baked agent versions against the latest npm releases, the base image's recorded source digest against the current `node:24-trixie-slim` registry digest, and the [layer set](#layer-sets) the agent image was built from against the one `.powbox-layers` selects now (the `Layers` row; "none — lean image" when neither has one)
@@ -879,7 +895,7 @@ Both libraries honour the same variables:
 |---|---|---|
 | `POWBOX_ROOT` | auto-detected from the script's location | Path to your PowBox checkout. Only needed if auto-detection fails. |
 | `POWBOX_CD_AFTER_LAUNCH` | `1` | When `cc`/`cx` is called with an explicit project path, cd into that path after the container exits. Set to `0` (or `false`/`no`/`off`) to stay in the original directory. |
-| `POWBOX_MUSE_VERSION` | unset (`none`) | Standing opt-in for baking the optional Muse Code reviewer: `latest` or a full release id. Read by `build.sh`/`build.ps1` when no `--muse-version`/`-MuseVersion` is passed; when it is unset too, the build keeps whatever the existing `powbox-agent:latest` was built with. See [Optional third harness](#optional-third-harness-muse-code-reviewer-only). |
+| `POWBOX_MUSE_VERSION` | unset (`none`) | Standing opt-in for baking the optional Muse Code harness: `latest` or a full release id. Read by `build.sh`/`build.ps1` when no `--muse-version`/`-MuseVersion` is passed; when it is unset too, the build keeps whatever the existing `powbox-agent:latest` was built with. See [Optional third harness](#optional-third-harness-muse-code). |
 | `POWBOX_PODMAN` | `auto` | Whether to pass the host devices rootless Podman needs into the agent: `/dev/fuse` (fuse-overlayfs `overlay` storage driver; absence falls back to the slower `vfs`) and `/dev/net/tun` (nested-container networking; absence breaks default `podman run`). `auto` attaches each device when the launcher's host shell can see it; `on` forces both (use when the Docker daemon/VM has them but the host shell doesn't, e.g. Docker Desktop); `off` skips both. (`POWBOX_FUSE` is a deprecated alias for this variable.) |
 | `POWBOX_PG_RAM_SIZE` | `2g` | Size bound of the RAM-backed tmpfs at `/run/pg-dev-up` that `compose.shared.yml` gives every agent container, where `pg-dev-up` (in images built with the `full` layer set) keeps its non-durable test clusters; all clusters in the container share it, and pages count against memory only once written. Any tmpfs size (`512m`, `4g`); never `0`, which a tmpfs reads as unlimited. Read when the container is created, so a reused container keeps its old size, and one created before this mount existed puts its clusters on disk, until it is removed and recreated. |
 | `POWBOX_WSL_REGISTRY_STUB` | unset (stub on) | Set to `0` (exactly) to make the image's `reg.exe` stub answer Claude Code's Windows policy read as unreadable, which keeps the `rm`-prompt waiver off on a Docker Desktop (WSL2-kernel) host; read when the container is created, so a reused container keeps its old value until it is removed and recreated. See [`rm` prompts under bypass mode](#rm-prompts-under-bypass-mode). |
@@ -911,6 +927,9 @@ cx
 
 # Run Codex headless
 cx -Exec "fix the failing tests"
+
+# Launch Muse in the current folder (needs an image built with Muse)
+cm
 
 # Self-hosted: clone the repo into a private volume (see "Self-Hosted Mode")
 cc -Isolated owner/repo -Name feature-a
@@ -955,6 +974,9 @@ cc-list
 # List Codex containers
 cx-list
 
+# List Muse containers
+cm-list
+
 # List all agent containers
 agent-list
 
@@ -962,7 +984,7 @@ agent-list
 agent-volumes
 ```
 
-All flags accepted by `commands/claude-container.ps1` and `commands/codex-container.ps1` are forwarded by these functions, so `-Build`, `-Detach`, `-Persist`, `-Resume`, `-Continue`, `-Volatile`, and `-Ctx` all work as documented.
+All flags accepted by `commands/claude-container.ps1`, `commands/codex-container.ps1` and `commands/muse-container.ps1` are forwarded by these functions, so `-Build`, `-Detach`, `-Persist`, `-Resume`, `-Continue`, `-Volatile`, and `-Ctx` all work as documented.
 
 ### Bash / zsh
 
@@ -989,6 +1011,9 @@ cx
 
 # Run Codex headless
 cx --exec "fix the failing tests"
+
+# Launch Muse in the current folder (needs an image built with Muse)
+cm
 
 # Self-hosted: clone the repo into a private volume (see "Self-Hosted Mode")
 cc --isolated owner/repo --name feature-a
@@ -1029,6 +1054,9 @@ cc-list
 # List Codex containers
 cx-list
 
+# List Muse containers
+cm-list
+
 # List all agent containers
 agent-list
 
@@ -1036,7 +1064,7 @@ agent-list
 agent-volumes
 ```
 
-All flags accepted by `commands/claude-container.sh` and `commands/codex-container.sh` are forwarded, so `--build`, `--detach`, `--persist`, `--resume`, `--continue`, `--volatile`, and `--ctx` all work as documented.
+All flags accepted by `commands/claude-container.sh`, `commands/codex-container.sh` and `commands/muse-container.sh` are forwarded, so `--build`, `--detach`, `--persist`, `--resume`, `--continue`, `--volatile`, and `--ctx` all work as documented.
 
 To move the repo later, either rely on auto-detection (update the `source` / dot-source path) or update `POWBOX_ROOT` to the new path and reload your profile.
 

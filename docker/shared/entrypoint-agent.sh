@@ -11,15 +11,38 @@ set -euo pipefail
 # hook is not run twice) alongside firewall/git/shadow setup before execing the
 # CMD. See docs/unified-agent-image.md.
 
-# Every agent the image knows how to run. Adding a harness = extend agent_env
-# (and the registry comment in the Dockerfile / docs) and add it here.
+# Every agent the image always carries. Adding a harness = extend agent_env
+# (and the registry comment in the Dockerfile / docs) and add it here, or to
+# OPTIONAL_AGENTS when its binary is an opt-in build input.
 ALL_AGENTS="claude codex"
 
+# Agents whose binary is baked only when the build opts in (Muse Code:
+# MUSE_VERSION). Where the binary is on PATH such an agent is a full member:
+# seeded at startup, a valid PRIMARY_AGENT and listed as a peer. Where it is
+# not, it is skipped everywhere, so an image built without it behaves exactly
+# as if the agent did not exist.
+OPTIONAL_AGENTS="muse"
+
+# The agents this image can actually run.
+ACTIVE_AGENTS="$ALL_AGENTS"
+for agent in $OPTIONAL_AGENTS; do
+	if command -v "$agent" >/dev/null 2>&1; then
+		ACTIVE_AGENTS="$ACTIVE_AGENTS $agent"
+	fi
+done
+
 PRIMARY_AGENT="${PRIMARY_AGENT:-claude}"
-case " $ALL_AGENTS " in
+case " $ACTIVE_AGENTS " in
 *" $PRIMARY_AGENT "*) ;;
 *)
-	echo "entrypoint-agent: unknown PRIMARY_AGENT '$PRIMARY_AGENT'; falling back to claude." >&2
+	case " $OPTIONAL_AGENTS " in
+	*" $PRIMARY_AGENT "*)
+		echo "entrypoint-agent: PRIMARY_AGENT '$PRIMARY_AGENT' is not baked into this image; falling back to claude." >&2
+		;;
+	*)
+		echo "entrypoint-agent: unknown PRIMARY_AGENT '$PRIMARY_AGENT'; falling back to claude." >&2
+		;;
+	esac
 	PRIMARY_AGENT="claude"
 	;;
 esac
@@ -60,12 +83,17 @@ agent_env() {
 		AGENT_ONESHOT='One-shot: `codex exec --sandbox read-only -o <file> "<prompt>" < /dev/null` for read-only work; that sandbox has no network, so put anything the sub-task needs from the network into the prompt; use `codex exec --dangerously-bypass-approvals-and-sandbox` in place of `--sandbox read-only` only when the sub-task must write. `-m <model>` / `-c model_reasoning_effort=<level>` pick strength. Preflight with `codex login status` (non-zero exit = not logged in) — an unauthenticated `codex exec` burns ~30s of retries before failing.'
 		;;
 	muse)
-		# Peer-only: Muse Code is never a PRIMARY_AGENT and has no setup hook, seed
-		# directory or instruction file. Only the fields peer_list prints are set.
+		# The config directory is the muse-config volume's mount point
+		# (compose.agent.yml), which is also where Muse keeps its user-level
+		# rules file, AGENTS.md.
+		AGENT_CONFIG_DIR="${XDG_CONFIG_HOME:-/home/node/.config}/muse"
+		AGENT_SETUP_HOOK="/usr/local/bin/entrypoint-muse-hook.sh"
+		AGENT_SEED_DIR="/home/node/.agent-container/muse"
 		AGENT_NAME="Muse"
 		AGENT_BINARY="muse"
 		AGENT_AUTONOMY_FLAG="--yolo"
-		AGENT_LABEL="Muse Code (Meta) — optional reviewer; use it only when it is logged in"
+		AGENT_INSTRUCTION_FILE="AGENTS.md"
+		AGENT_LABEL="Muse Code (Meta) — optional; use it only when it is logged in"
 		# shellcheck disable=SC2016
 		AGENT_ONESHOT='One-shot: `muse exec --prompt-file <file> --disable-write --no-foreign-personal-context < /dev/null` prints only the final answer on stdout. `--disable-write` withholds the file-writing tools and tells the model the session is read-only, while the shell stays available for `git show` and the like — without it a headless run writes to the checkout unprompted. It is an instruction, not an enforced sandbox, so a prompt should still say the checkout is shared with other agents and that builds, tests and file changes are out of scope. `--no-foreign-personal-context` stops it loading your own personal rules and skills. Preflight with `muse usage` (non-zero exit = not logged in; otherwise it prints the plan tier and remaining allowance), but a successful `muse usage` does not prove models are served: a run that reports `model catalog has no visible models` means this login gets no models from this network, so treat Muse as unavailable and do not retry with another model. Contributor mode follows the saved Muse setting; pass `--contributor-mode on|off` only when the user asked for a per-run override.'
 		;;
@@ -76,19 +104,12 @@ agent_env() {
 	esac
 }
 
-# Peer-only agents: listed as a peer when their binary is baked into this image
-# (an opt-in build input), never seeded and never a valid PRIMARY_AGENT.
-PEER_ONLY_AGENTS="muse"
-
-# Render the Markdown bullet list of peer agents (every agent except $1) that the
-# instruction template substitutes via ${AGENT_PEERS}.
+# Render the Markdown bullet list of peer agents (every agent this image can run
+# except $1) that the instruction template substitutes via ${AGENT_PEERS}.
 peer_list() {
 	local self="$1" other
-	for other in $ALL_AGENTS $PEER_ONLY_AGENTS; do
+	for other in $ACTIVE_AGENTS; do
 		[ "$other" = "$self" ] && continue
-		case " $PEER_ONLY_AGENTS " in
-		*" $other "*) command -v "$other" >/dev/null 2>&1 || continue ;;
-		esac
 		(
 			agent_env "$other" || exit 0
 			# Backticks here are literal Markdown for the instruction file, not a
@@ -110,7 +131,7 @@ export_agent_env() {
 
 # Seed every non-primary agent now. Hooks are idempotent and epoch-gated, and
 # each writes only into its own config dir, so this never clobbers the primary.
-for agent in $ALL_AGENTS; do
+for agent in $ACTIVE_AGENTS; do
 	[ "$agent" = "$PRIMARY_AGENT" ] && continue
 	export_agent_env "$agent" || continue
 	mkdir -p "$AGENT_CONFIG_DIR"

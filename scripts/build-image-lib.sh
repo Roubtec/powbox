@@ -179,7 +179,7 @@ resolve_codex_commit() {
 # powbox.muse.version label), and only then `none`. The third step is what keeps
 # an opted-in Muse across rebuilds whose caller never mentions it: a shell that
 # sourced shell/powbox.sh before Muse support existed still runs this script
-# fresh from disk, so its agent-update cannot silently drop the reviewer. The
+# fresh from disk, so its agent-update cannot silently drop Muse. The
 # label records the build argument (a release id, or `latest` for a hand-built
 # image), and the Muse fetch stage caches on that argument, so carrying it
 # forward reuses the baked binary rather than moving to a newer release. A

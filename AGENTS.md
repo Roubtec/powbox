@@ -26,6 +26,7 @@ The container sets `push.useForceIfIncludes=true` (in `docker/shared/entrypoint-
 | `/ctx` | Optional context mount root; external folders are mounted under `/ctx/<name>` via `--ctx` or `ctx:` config |
 | `/home/node/.claude` | Claude config volume (`claude-config`); always mounted regardless of primary agent |
 | `/home/node/.codex` | Codex config volume (`codex-config`); always mounted regardless of primary agent |
+| `/home/node/.config/muse` | Muse Code config volume (`muse-config`): login, settings and the rendered instruction file; always mounted, used only by an image that bakes Muse |
 | `/home/node/.agent-container/<agent>` | Per-agent image-baked seed assets (template, skills, statusline, build epoch); read via `AGENT_SEED_DIR` |
 | `/home/node/.config/gh` | Shared GitHub CLI auth volume |
 | `/workspace/<project-slug>/node_modules` | Per-container package volume (`agent-nm-<agent>-<project>`); dir-mounted JS/powbox projects only |
@@ -100,5 +101,5 @@ The deep architecture/runtime detail lives in chapter docs under `docs/` so it d
 | Rootless Podman / nested containers / the shared image store | [docs/rootless-podman.md](docs/rootless-podman.md) · [docs/podman-shared-image-store.md](docs/podman-shared-image-store.md) |
 | Adding, changing, or interpreting a smoke-test stage: what each one is for, host source vs. baked artifact, which stages need the network, the skip variables and what the partial-run banner cannot see | [docs/smoke-tests.md](docs/smoke-tests.md) |
 | The agents' instruction template or a layer set's notes (what stays always loaded and what moves out), the on-demand agent reference files (`/usr/local/share/agent-reference/`), the known-limitations document and its tool-neutral convention, how a layer set contributes | README "What Belongs in the Instruction File" · [docs/agent-reference.md](docs/agent-reference.md) |
-| The optional Muse Code peer: diagnosing an `unavailable` result, its settings file, headless `muse exec` pitfalls | [docs/muse-code-notes.md](docs/muse-code-notes.md) |
+| The optional Muse Code harness: diagnosing an `unavailable` result, its settings file, headless `muse exec` pitfalls, what it reads when launched with `cm` | [docs/muse-code-notes.md](docs/muse-code-notes.md) |
 | Egress exceptions in practice: reaching a tailnet forward proxy from containers, where each limit is enforced (in-container firewall, tailnet policy, proxy filter), host VPNs and Docker Desktop, Muse's proxy setting | [docs/tailnet-proxy-guide.md](docs/tailnet-proxy-guide.md) · README "Egress Firewall" |

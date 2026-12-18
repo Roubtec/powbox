@@ -1,8 +1,8 @@
 # Muse Code operational notes
 
-These are field notes on getting Muse Code to behave as a peer reviewer the way Codex and Claude already do in powbox containers. The opt-in build, the login and the review command are covered in the README's [Optional third harness: Muse Code](../README.md#optional-third-harness-muse-code-reviewer-only) section; this chapter keeps what was learned the hard way and is not obvious from Muse's own help.
+These are field notes on getting Muse Code to behave in powbox containers the way Codex and Claude already do, first as a peer reviewer and then as a launchable harness (`cm`). The opt-in build, the login, the launcher and the review command are covered in the README's [Optional third harness: Muse Code](../README.md#optional-third-harness-muse-code) section; this chapter keeps what was learned the hard way and is not obvious from Muse's own help.
 
-The observations were made with Muse 1.4.20 in November 2026. Muse changes quickly, so re-check anything here against the binary in front of you before building on it.
+The reviewer observations were made with Muse 1.4.20 in November 2026 and the primary-agent ones with Muse 1.5.0 in December 2026. Muse changes quickly, so re-check anything here against the binary in front of you before building on it.
 
 ## Telling the "unavailable" causes apart
 
@@ -50,6 +50,18 @@ The way around it that works is to send only Muse's model traffic out through a 
 - **The caller's personal instructions:** without `--no-foreign-personal-context`, Muse loads the invoking user's `~/.claude/CLAUDE.md` and truncates it past 32,000 bytes. The review form always passes the flag.
 - **`--disable-write` is an instruction, not a sandbox:** it withholds the file-writing tools and tells the model the session is read-only, while the shell stays available. A review prompt should still say that builds, tests and file changes are out of scope.
 - **The exit status does not show whether a review succeeded.** Read the verdict from the answer text, as `peer-review-run` does. `--json` streams JSONL events, and the `run.terminal.completed` record carries the final answer as `text`.
+
+## Running as the primary agent
+
+None of this is in Muse's help or bundled skills; it was established by running Muse 1.5.0 against an isolated copy of its config directory with marker files in each candidate location.
+
+- **User-level rules live at `<config dir>/AGENTS.md`**, so `~/.config/muse/AGENTS.md` on powbox. It loads in every session, trusted workspace or not, and also under `--no-foreign-personal-context`, so a Muse peer review reads it too.
+- **Other harnesses' personal rules are a fallback only.** With no Muse rules file, Muse loads `~/.claude/CLAUDE.md` (truncated past 32,000 bytes), which on powbox tells it that it is Claude. Once `<config dir>/AGENTS.md` exists, neither `~/.claude/CLAUDE.md` nor `~/.codex/AGENTS.md` is loaded. That is why the setup hook renders the container instructions there.
+- **Project rules need a trusted workspace.** `AGENTS.md` at the workspace root loads only with `--trust-workspace` or `--yolo` (which implies it); an untrusted run warns that the file exists and skips it. Where both exist, `CLAUDE.md` is ignored in favor of `AGENTS.md`.
+- **User skills come from `~/.agents/skills`**, the Codex location, which `muse skills list --source user` shows under the `user` scope. On powbox that is the seeded Codex palette, so the `dev-skills` workflows are present in their Codex wording; nothing Muse-specific is seeded.
+- **`muse resume --last` does not fall back to a fresh session.** With no retained session for the workspace it prints `no retained sessions found for this workspace` and exits 1. `muse export --last --out <file>` performs the same lookup without a terminal and without the session picker, exiting 1 with the same message, so `cm --continue` runs it as a probe and discards the export.
+- **Sessions are stored under `${XDG_DATA_HOME:-~/.local/share}/muse`** (`sessions/`, `session-index.db`, and runtime state such as `session-server/`). That directory is not on a volume, so sessions last as long as the container. It was left that way because it also holds per-machine runtime state that two containers should not share.
+- **Not yet observed:** an interactive `muse --yolo` session inside a powbox container, including any first-run prompt (the contributor disclosure, an update notice) and whether the binary, which sits root-owned in `/usr/local/bin`, tries to update itself.
 
 ## Models
 

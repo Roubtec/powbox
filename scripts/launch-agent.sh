@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AGENT="${1:?usage: launch-agent.sh <claude|codex> [project-path | repo-spec] [--build] [--detach] [--shell] [--volatile] [--persist] [--resume] [--continue] [--exec <task> (codex only)] [--isolated [--repo <spec>] [--name <label>] [--ref <branch>] [--reclone]]}"
+AGENT="${1:?usage: launch-agent.sh <claude|codex|muse> [project-path | repo-spec] [--build] [--detach] [--shell] [--volatile] [--persist] [--resume] [--continue] [--exec <task> (codex only)] [--isolated [--repo <spec>] [--name <label>] [--ref <branch>] [--reclone]]}"
 shift
 
 case "$AGENT" in
-claude | codex) ;;
+claude | codex | muse) ;;
 *)
 	echo "Unknown agent: $AGENT" >&2
 	exit 1
@@ -1887,6 +1887,25 @@ fi
 # absent — that is a missing-image problem the build/compose flow handles, not a
 # stale base. A pre-label image (built before this label existed) also lacks it and
 # is correctly rejected: it genuinely cannot self-host.
+# Muse Code is an opt-in build input (MUSE_VERSION, default none), so the image
+# may not carry it. The entrypoint would then fall back to Claude's setup and
+# the container would die on a missing `muse`; say what to build instead. Like
+# the self-hosted guard below, this is reached only on the create/recreate path
+# and is skipped when the image is absent.
+if [ "$AGENT" = "muse" ] && docker image inspect powbox-agent:latest >/dev/null 2>&1; then
+	muse_baked="$(docker image inspect powbox-agent:latest \
+		--format '{{ index .Config.Labels "powbox.muse.version" }}' 2>/dev/null || true)"
+	case "$muse_baked" in
+	"" | none | "<no value>")
+		echo "Error: this agent image carries no Muse Code, so there is nothing for cm to launch." >&2
+		echo "Muse is an opt-in build input. Add it, then relaunch:" >&2
+		echo "  build.sh agent --muse-version latest    # build.ps1 agent -MuseVersion latest on Windows" >&2
+		exit 1
+		;;
+	esac
+	unset muse_baked
+fi
+
 if [ "$ISOLATED" = true ] && docker image inspect powbox-agent:latest >/dev/null 2>&1; then
 	selfhosted_cap="$(docker image inspect powbox-agent:latest \
 		--format '{{ index .Config.Labels "powbox.base.selfhosted" }}' 2>/dev/null || true)"
@@ -1928,6 +1947,22 @@ elif [ "$AGENT" = "claude" ]; then
 		CMD=(sh -c 'slug=$(printf %s "$PWD" | sed "s/[^a-zA-Z0-9-]/-/g"); if ls "$HOME/.claude/projects/$slug"/*.jsonl >/dev/null 2>&1; then exec claude --dangerously-skip-permissions --continue; else exec claude --dangerously-skip-permissions; fi')
 	else
 		CMD=(claude --dangerously-skip-permissions)
+	fi
+elif [ "$AGENT" = "muse" ]; then
+	if [ "$CONTINUE" = true ]; then
+		# `muse resume --last` exits with "no retained sessions found for this
+		# workspace" instead of starting a fresh session, so probe first.
+		# `muse export --last --out <file>` is the non-interactive form of the same
+		# lookup: it exits non-zero when this workspace has no retained session and
+		# never opens the session picker when given --out. The export itself is
+		# discarded. Muse keeps sessions under ~/.local/share/muse, which is
+		# container-lifetime, so this resumes within one container only.
+		# The single quotes are deliberate: $probe must expand in the container's
+		# shell at runtime, not in this launcher.
+		# shellcheck disable=SC2016
+		CMD=(sh -c 'probe=$(mktemp -d) || exec muse --yolo; if muse export --last --out "$probe/session.json" </dev/null >/dev/null 2>&1; then rm -rf "$probe"; exec muse resume --last --yolo; else rm -rf "$probe"; exec muse --yolo; fi')
+	else
+		CMD=(muse --yolo)
 	fi
 else
 	if [ "$CONTINUE" = true ]; then

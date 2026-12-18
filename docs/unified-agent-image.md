@@ -127,6 +127,7 @@ Because the peer list is the same for every agent now, it can be rendered from t
 ## Future work
 
 - Volume unification via subpath mounts from one named volume (`agent-home/{claude,codex,agents}`), once the single image is stable.
+- Muse Code has since become the first optional harness: its binary is an opt-in build input, and `entrypoint-agent.sh` treats it as a full agent (seeded, launchable with `cm`, listed as a peer) only where the binary is baked. See [architecture.md](architecture.md) → "Rules the file map does not state".
 - A first-class agent registry (table of name → binary, install layer, config dir, hook, skills dir, autonomy flag, instruction file) to drive the Dockerfile, entrypoint, prompt template, and launcher from one source as more harnesses are added.
 - Reconsider split tags only if a future harness is heavy and runtime-optional.
 

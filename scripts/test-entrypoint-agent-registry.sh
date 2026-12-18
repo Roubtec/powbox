@@ -370,7 +370,11 @@ EOF
 	# then land over the newer ones. The stand-in `envsubst` starts the older
 	# image's hook while the newer one holds the lock mid-render, and lets that
 	# render go on only once the older hook has got as far as its `flock`, which
-	# the stand-in for that on its PATH reports.
+	# the stand-in for that on its PATH reports. That wait is bounded, and a
+	# render let go without the report tests nothing: an older hook that has
+	# yet to start finds the newer epoch stamped whether it reads it before the
+	# lock or under it. So the stand-in records having seen the report, and the
+	# case fails without that record.
 	rm -rf "$CFG"
 	mkdir -p "$CFG" "$WORK_ROOT/older-seed" "$WORK_ROOT/gate-bin" "$WORK_ROOT/wait-bin"
 	echo 100 >"$WORK_ROOT/older-seed/build-epoch"
@@ -396,7 +400,10 @@ exec 9>&-
 	echo "exit \$?" >"$WORK_ROOT/older.done"
 ) </dev/null >/dev/null 2>"$WORK_ROOT/older-hook.err" &
 for ((i = 0; i < 200; i++)); do
-	[ -e "$WORK_ROOT/older.waiting" ] && break
+	if [ -e "$WORK_ROOT/older.waiting" ]; then
+		: >"$WORK_ROOT/older.seen"
+		break
+	fi
 	sleep 0.05
 done
 exec "$REAL_ENVSUBST" "\$@"
@@ -408,10 +415,10 @@ EOF
 				[ -s "$WORK_ROOT/older.done" ] && break
 				sleep 0.05
 			done
-			if [ -e "$WORK_ROOT/older.waiting" ]; then
+			if [ -e "$WORK_ROOT/older.seen" ]; then
 				ok "an older image starting beside a newer one: it reached the lock while the newer one was rendering"
 			else
-				ko "an older image starting beside a newer one: it never reached the lock, so the case proves nothing"
+				ko "an older image starting beside a newer one: it had not reached the lock when the newer one's render went on, so the case proves nothing"
 			fi
 			is "...it took the lock in its turn and ended without a word or a failure" \
 				"$(cat "$WORK_ROOT/older.done" 2>/dev/null):$(grep -c . "$WORK_ROOT/older-hook.err" 2>&1)" "exit 0:0"

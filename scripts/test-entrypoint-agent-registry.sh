@@ -233,10 +233,16 @@ else
 	printf '%s\n' 'name=${AGENT_NAME} flag=${AGENT_AUTONOMY_FLAG} dir=${AGENT_CONFIG_DIR}' 'peers:' '${AGENT_PEERS}' 'left alone: $HOME ${PATH}' >"$SEED/agent.md.tmpl"
 
 	# hook <epoch>: run the hook against $CFG with the image epoch set to <epoch>.
+	# HOOK_PATH, where set, goes ahead of PATH for that run.
 	hook() {
 		echo "$1" >"$SEED/build-epoch"
-		AGENT_CONFIG_DIR="$CFG" AGENT_SEED_DIR="$SEED" AGENT_NAME=Muse AGENT_AUTONOMY_FLAG=--yolo \
+		PATH="${HOOK_PATH:+$HOOK_PATH:}$PATH" \
+			AGENT_CONFIG_DIR="$CFG" AGENT_SEED_DIR="$SEED" AGENT_NAME=Muse AGENT_AUTONOMY_FLAG=--yolo \
 			AGENT_INSTRUCTION_FILE=AGENTS.md AGENT_PEERS='- peer one' bash "$MUSE_HOOK" 2>"$WORK_ROOT/hook.err"
+	}
+	# Names the hook's backup step left behind besides the backup itself.
+	backup_strays() {
+		find "$CFG" -maxdepth 1 -name 'AGENTS.md.pre-powbox.bak.*' | wc -l | tr -d ' '
 	}
 
 	mkdir -p "$CFG"
@@ -285,6 +291,7 @@ else
 		else
 			ko "the hook kept the user's file without saying so"
 		fi
+		is "...and leaves no working copy beside it" "$(backup_strays)" "0"
 	else
 		ko "a user-made rules file: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
 	fi
@@ -293,6 +300,34 @@ else
 		is "the kept copy is never overwritten by a later render" "$(cat "$CFG/AGENTS.md.pre-powbox.bak")" "my own muse rules"
 	else
 		ko "a later render: the hook exited non-zero"
+	fi
+
+	# muse-config is one volume shared by every container, so two first starts
+	# can run this hook at once. The stand-in `cp` plays the other start at the
+	# worst moment: after this hook has seen that no backup exists, and before
+	# it copies the file, the other one keeps the user's file and renders over
+	# it. What this hook then copies is the rendered file, and it must not land
+	# on the backup.
+	rm -rf "$CFG"
+	mkdir -p "$CFG" "$WORK_ROOT/race-bin"
+	echo "my own muse rules" >"$CFG/AGENTS.md"
+	REAL_CP="$(command -v cp)"
+	cat >"$WORK_ROOT/race-bin/cp" <<EOF
+#!/usr/bin/env bash
+if [ ! -e "$CFG/AGENTS.md.pre-powbox.bak" ]; then
+	"$REAL_CP" -p "$CFG/AGENTS.md" "$CFG/AGENTS.md.pre-powbox.bak"
+	echo "rendered by the other start" >"$CFG/AGENTS.md"
+fi
+exec "$REAL_CP" "\$@"
+EOF
+	chmod +x "$WORK_ROOT/race-bin/cp"
+	if HOOK_PATH="$WORK_ROOT/race-bin" hook 300; then
+		is "a concurrent first start: the user's file survives in the backup" \
+			"$(cat "$CFG/AGENTS.md.pre-powbox.bak" 2>/dev/null)" "my own muse rules"
+		is "...the rendered file is in place" "$(head -n 1 "$CFG/AGENTS.md")" "name=Muse flag=--yolo dir=$CFG"
+		is "...and the copy that lost the race is removed" "$(backup_strays)" "0"
+	else
+		ko "a concurrent first start: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
 	fi
 
 	rm -rf "$CFG"

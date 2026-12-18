@@ -32,10 +32,24 @@ if [ -f "$AGENT_TMPL" ]; then
 		# user made it (Muse's `/rules import` writes to this path) on a volume
 		# that only ever served Muse as a reviewer. Keep it once, beside the
 		# rendered file, instead of silently replacing it.
+		BACKUP_FILE="$INSTRUCTION_FILE.pre-powbox.bak"
 		if [ -f "$INSTRUCTION_FILE" ] && [ ! -e "$AGENT_CONFIG_DIR/.instruction-epoch" ] &&
-			[ ! -e "$INSTRUCTION_FILE.pre-powbox.bak" ]; then
-			cp -p "$INSTRUCTION_FILE" "$INSTRUCTION_FILE.pre-powbox.bak"
-			echo "[muse-hook] kept the existing $INSTRUCTION_FILE as $INSTRUCTION_FILE.pre-powbox.bak before rendering the container instructions over it." >&2
+			[ ! -e "$BACKUP_FILE" ]; then
+			# muse-config is shared by every container, so another first start
+			# can be in this block at the same moment and may have rendered over
+			# the file by the time it is copied here. `ln` refuses a name that
+			# exists, and every start links before it renders, so the first link
+			# holds the user's file and no later copy can replace it.
+			BACKUP_TMP=$(mktemp "$BACKUP_FILE.XXXXXX")
+			cp -p "$INSTRUCTION_FILE" "$BACKUP_TMP"
+			if ln "$BACKUP_TMP" "$BACKUP_FILE" 2>/dev/null; then
+				rm -f "$BACKUP_TMP"
+				echo "[muse-hook] kept the existing $INSTRUCTION_FILE as $BACKUP_FILE before rendering the container instructions over it." >&2
+			elif [ -e "$BACKUP_FILE" ]; then
+				rm -f "$BACKUP_TMP"
+			else
+				echo "[muse-hook] kept the existing $INSTRUCTION_FILE as $BACKUP_TMP before rendering the container instructions over it (it could not be linked to $BACKUP_FILE)." >&2
+			fi
 		fi
 		# shellcheck disable=SC2016
 		# envsubst needs literal ${VAR} names.

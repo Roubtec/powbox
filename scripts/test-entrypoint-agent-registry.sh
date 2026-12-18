@@ -9,8 +9,9 @@
 #      skipped everywhere, and PRIMARY_AGENT=muse falls back to claude saying
 #      that the image does not bake it.
 #   2. entrypoint-muse-hook.sh renders the container instruction file to Muse's
-#      user-level rules file on the build-epoch gate, and keeps a rules file the
-#      user made before powbox ever wrote one.
+#      user-level rules file on the build-epoch gate, keeps a rules file the
+#      user made before powbox ever wrote one, and holds a lock on the shared
+#      config volume while it does both.
 #
 # Group 1 runs a copy of the entrypoint whose /usr/local/bin/ references point at
 # a stub dir: fake setup hooks that record the environment they ran with and a
@@ -303,11 +304,12 @@ else
 	fi
 
 	# muse-config is one volume shared by every container, so two first starts
-	# can run this hook at once. The stand-in `cp` plays the other start at the
-	# worst moment: after this hook has seen that no backup exists, and before
-	# it copies the file, the other one keeps the user's file and renders over
-	# it. What this hook then copies is the rendered file, and it must not land
-	# on the backup.
+	# can run this hook at once, and the user's file has to survive even where
+	# the hook's lock does not keep them apart. The stand-in `cp` plays such an
+	# unlocked start at the worst moment: after this hook has seen that no
+	# backup exists, and before it copies the file, the other one keeps the
+	# user's file and renders over it. What this hook then copies is the
+	# rendered file, and it must not land on the backup.
 	rm -rf "$CFG"
 	mkdir -p "$CFG" "$WORK_ROOT/race-bin"
 	echo "my own muse rules" >"$CFG/AGENTS.md"
@@ -333,28 +335,69 @@ EOF
 	# The same pair of first starts on a volume with no rules file. The stand-in
 	# `envsubst` runs the other start's whole hook once this one's render has
 	# created the file and before it has written a byte of it. The other start
-	# must not take that file for one the user made.
+	# must not take that file for one the user made: this one's lock keeps it
+	# out, and it gives up after its wait having changed nothing.
 	rm -rf "$CFG"
 	mkdir -p "$CFG" "$WORK_ROOT/render-bin"
 	REAL_ENVSUBST="$(command -v envsubst)"
 	cat >"$WORK_ROOT/render-bin/envsubst" <<EOF
 #!/usr/bin/env bash
-PATH="\${PATH#$WORK_ROOT/render-bin:}" bash "$MUSE_HOOK" </dev/null >/dev/null 2>"$WORK_ROOT/other-hook.err" ||
+POWBOX_INSTRUCTION_LOCK_WAIT=0.2 PATH="\${PATH#$WORK_ROOT/render-bin:}" \\
+	bash "$MUSE_HOOK" </dev/null >/dev/null 2>"$WORK_ROOT/other-hook.err" ||
 	echo "exit \$?" >>"$WORK_ROOT/other-hook.err"
 exec "$REAL_ENVSUBST" "\$@"
 EOF
 	chmod +x "$WORK_ROOT/render-bin/envsubst"
-	if HOOK_PATH="$WORK_ROOT/render-bin" hook 300; then
+	if ! command -v flock >/dev/null 2>&1; then
+		echo "  skip flock is not installed: nothing keeps a concurrent first start on an empty volume out"
+	elif HOOK_PATH="$WORK_ROOT/render-bin" hook 300; then
 		if [ -e "$CFG/AGENTS.md.pre-powbox.bak" ]; then
 			ko "a concurrent first start on an empty volume: the file being rendered was kept as if the user had made it"
 		else
 			ok "a concurrent first start on an empty volume: no backup is made"
 		fi
-		is "...the other start ran and said nothing" "$(cat "$WORK_ROOT/other-hook.err" 2>&1)" ""
+		is "...the other start found the lock held, said so and did not fail" \
+			"$(grep -c . "$WORK_ROOT/other-hook.err" 2>&1):$(grep -c 'another container held .*/\.powbox-instruction\.lock for over 0\.2s' "$WORK_ROOT/other-hook.err" 2>&1)" "1:1"
 		is "...the rendered file is in place" "$(head -n 1 "$CFG/AGENTS.md")" "name=Muse flag=--yolo dir=$CFG"
 		is "...and the epoch is recorded" "$(cat "$CFG/.instruction-epoch" 2>/dev/null)" "300"
 	else
 		ko "a concurrent first start on an empty volume: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
+	fi
+
+	# A lock that cannot be taken at all is not a held one: the start still
+	# renders.
+	rm -rf "$CFG"
+	mkdir -p "$CFG/.powbox-instruction.lock"
+	if hook 300; then
+		is "a lockfile that cannot be opened: the rules file is still rendered" "$(head -n 1 "$CFG/AGENTS.md" 2>/dev/null)" "name=Muse flag=--yolo dir=$CFG"
+		is "...and the epoch is recorded" "$(cat "$CFG/.instruction-epoch" 2>/dev/null)" "300"
+	else
+		ko "a lockfile that cannot be opened: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
+	fi
+
+	# A first start whose render fails must not leave the volume looking as if
+	# powbox had already rendered there: rules the user makes before the next
+	# start are still theirs to keep.
+	rm -rf "$CFG"
+	mkdir -p "$CFG" "$WORK_ROOT/fail-bin"
+	printf '#!/bin/sh\nexit 1\n' >"$WORK_ROOT/fail-bin/envsubst"
+	chmod +x "$WORK_ROOT/fail-bin/envsubst"
+	if HOOK_PATH="$WORK_ROOT/fail-bin" hook 300; then
+		ko "a render that fails: the hook exited zero"
+	else
+		if [ -e "$CFG/.instruction-epoch" ]; then
+			ko "a render that fails: the epoch was recorded all the same"
+		else
+			ok "a render that fails: no epoch is recorded"
+		fi
+		echo "my own muse rules" >"$CFG/AGENTS.md"
+		if hook 300; then
+			is "...and rules the user makes before the next start are kept" \
+				"$(cat "$CFG/AGENTS.md.pre-powbox.bak" 2>/dev/null)" "my own muse rules"
+			is "...beside the rendered file" "$(head -n 1 "$CFG/AGENTS.md")" "name=Muse flag=--yolo dir=$CFG"
+		else
+			ko "the start after a failed render: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
+		fi
 	fi
 
 	rm -rf "$CFG"

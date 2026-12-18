@@ -306,8 +306,8 @@
 # Observed on the real binary: `agy login --status` answers in a fraction of a
 # second for every credential route (a stored sign-in, a `GEMINI_API_KEY` the
 # CLI's settings select with `"modelProvider": "gemini"`, and
-# `AGY_ADC_AUTH=true`), so the adapter asks it first and a CLI with no usable
-# credential is `unavailable` before a review is launched; `--print` takes the
+# `AGY_ADC_AUTH=true`), so the adapter asks it first and a CLI with no route
+# set up is `unavailable` before a review is launched; `--print` takes the
 # prompt as its own value; a signed-out `agy --print` fails within a second
 # when its stdin is a file, but waits 60 seconds for a sign-in when its stdin
 # is /dev/null; and `--settings` rejects an unknown key or a bad value before
@@ -324,11 +324,13 @@
 # list of read-only `git` subcommands, which is how the reviewer reads the
 # diff. That is a restraint and not a sandbox, so the review prompt should
 # still say the checkout is shared. Known residuals, none of them tested:
-#   - An allow rule matches a command by its leading words, and the documented
-#     rules let a plain file redirect or a further option ride on an allowed
-#     prefix, so `git show HEAD:f > f` and `git diff --output=f` may write to
-#     the checkout. No documented rule form refuses them: a `regex:` deny is
-#     matched word by word from the start of the command, not across the line.
+#   - An allow rule matches a command by its leading words, so `git diff
+#     --output=f` rides on an allowed prefix and may write to the checkout,
+#     and `git show HEAD:f > f` may too. No rule in the file refuses them.
+#     Google documents for the Antigravity App that a simple redirect still
+#     prefix-matches and that a `regex:` rule is matched word by word, not
+#     across the line, which leaves no deny that could refuse either. Its
+#     CLI section says neither, so applying both to the CLI is an inference.
 #   - Whether the user's saved `permissions` lists are merged with this file's
 #     or replaced by them is undocumented; if merged, a saved allow rule widens
 #     what the reviewer may run.
@@ -375,7 +377,7 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,364p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,366p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
@@ -1793,10 +1795,12 @@ readonly AGY_PROMPT_MAX_BYTES=120000
 # asking execution mode (`""`; left unset, a headless run is documented to pick
 # `auto`, which edits workspace files), the tool permission (a saved
 # `always-proceed` runs unlisted commands unasked) and non-workspace access.
-# There is deliberately no `command(...)` deny. A `regex:` rule is documented to
-# match word by word from the start of the command, so none can refuse a
-# redirect or an `--output` option wherever it appears, and `--settings` accepts
-# a rule that matches nothing without complaint.
+# There is deliberately no `command(...)` deny. Google documents a `regex:` rule
+# as matched word by word from the start of the command, but for the Antigravity
+# App; its CLI section is silent, so that the CLI does the same is an inference.
+# If it does, no deny can refuse a redirect or an `--output` option wherever it
+# appears, and `--settings` accepts a rule that matches nothing without
+# complaint.
 agy_write_settings() { # <file>
 	cat >"$1" <<'AGYSETTINGS'
 {
@@ -1852,7 +1856,7 @@ build_cmd_agy() {
 	LIVE=0
 }
 
-# 0 when `agy login --status` reports a usable credential. On 1.6.0 it speaks
+# 0 when `agy login --status` finds a credential set up. On 1.6.0 it speaks
 # for every route, not only the stored sign-in: it accepts a GEMINI_API_KEY
 # where the CLI's settings select it with "modelProvider": "gemini" and reports
 # the key alone as not signed in, and under AGY_ADC_AUTH=true it checks the

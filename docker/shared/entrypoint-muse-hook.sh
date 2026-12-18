@@ -59,10 +59,10 @@ render_instructions() {
 	[[ "$VOLUME_EPOCH" =~ ^[0-9]+$ ]] || VOLUME_EPOCH=0
 	[ "$IMAGE_EPOCH" -ge "$VOLUME_EPOCH" ] || return 0
 	INSTRUCTION_FILE="$AGENT_CONFIG_DIR/${AGENT_INSTRUCTION_FILE:?}"
-	# A rules file with no epoch beside it was not written by this hook: the
-	# user made it (Muse's `/rules import` writes to this path) on a volume
-	# that only ever served Muse as a reviewer. Keep it once, beside the
-	# rendered file, instead of silently replacing it.
+	# A rules file with no epoch beside it may be the user's own: Muse's
+	# `/rules import` writes to this path, on a volume that only ever served
+	# Muse as a reviewer. No finished render left it, so keep it once, beside
+	# the rendered file, instead of silently replacing it.
 	BACKUP_FILE="$INSTRUCTION_FILE.pre-powbox.bak"
 	if [ -f "$INSTRUCTION_FILE" ] && [ ! -e "$AGENT_CONFIG_DIR/.instruction-epoch" ] &&
 		[ ! -e "$BACKUP_FILE" ]; then

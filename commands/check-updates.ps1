@@ -9,7 +9,7 @@
     #     claude  <ok|stale|unknown>  <baked-version|->  <latest-version|->
     #     codex   <ok|stale|unknown>  <baked-version|->  <latest-version|->
     #     muse    <ok|stale|unknown>  <baked-release|->  <wanted-release|->
-    # The muse row is optional (the opt-in Muse Code reviewer): see the header of
+    # The muse row is optional (the opt-in Muse Code harness): see the header of
     # commands/check-updates.sh for when it is printed and what its columns mean.
     #
     # A component is stale when a latest value is known and differs from what is

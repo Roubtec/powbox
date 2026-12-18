@@ -17,11 +17,12 @@
 # layer set is selected (scripts/build-image.{sh,ps1} pass BASE_IMAGE).
 ARG BASE_IMAGE=powbox-agent-base:latest
 
-# --- Muse Code fetch stage (opt-in peer reviewer) -----------------------------
-# Meta's Muse Code CLI is an OPTIONAL third harness, baked only as a peer
-# reviewer: MUSE_VERSION defaults to `none`, which leaves /out empty so the COPY
-# further down adds nothing and the image carries no `muse` at all. Opting in
-# costs ~0.5 GB (one statically linked binary), which is why it is not a default.
+# --- Muse Code fetch stage (opt-in third harness) -----------------------------
+# Meta's Muse Code CLI is an OPTIONAL third harness: MUSE_VERSION defaults to
+# `none`, which leaves /out empty so the COPY further down adds nothing and the
+# image carries no `muse` at all. Opting in costs ~0.5 GB (one statically linked
+# binary), which is why it is not a default. Where it is baked it is a full
+# harness: launchable as the primary agent (`cm`) and callable as a peer.
 #
 # It is fetched in its own stage rather than in a RUN of the main chain so its
 # cost is keyed on MUSE_VERSION and the base image alone: this stage's cache does
@@ -189,17 +190,20 @@ RUN curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --http1.1 -o /tmp/cl
     && rm /tmp/claude-install.sh
 RUN rm -rf /home/node/.claude/downloads
 
-# --- Muse Code (optional peer reviewer; see the muse-fetch stage) ------------
+# --- Muse Code (optional third harness; see the muse-fetch stage) ------------
 # Copies nothing when MUSE_VERSION=none. --link keeps this layer independent of
 # the ones under it, so a Claude or Codex bump reuses it as-is instead of
 # re-materializing ~0.5 GB. The config directory is created here so the
 # muse-config volume mounted over it (compose.agent.yml) starts out owned by
 # node; it is created unconditionally so the mount is valid on an image built
-# without Muse too. Muse keeps its login (auth.json) and settings there; its
-# session logs under ~/.local/share/muse are deliberately container-lifetime.
+# without Muse too. Muse keeps its login (auth.json) and settings there. Its
+# data directory, ~/.local/share/muse, holds its sessions; it is created for
+# the same reason, since a Muse container mounts a per-container volume over
+# it (agent-muse-<container>, scripts/launch-agent.{sh,ps1}).
 ARG MUSE_VERSION=none
 COPY --link --from=muse-fetch /out/ /usr/local/bin/
-RUN mkdir -m 700 -p /home/node/.config/muse
+RUN mkdir -m 700 -p /home/node/.config/muse \
+    && mkdir -p /home/node/.local/share/muse
 
 # --- Per-agent seed assets ---------------------------------------------------
 # Each agent gets its own seed directory under /home/node/.agent-container/<agent>
@@ -217,6 +221,11 @@ RUN mkdir -m 700 -p /home/node/.config/muse
 COPY --chown=node:node .powbox-staging/agent.md.tmpl /home/node/.agent-container/claude/agent.md.tmpl
 COPY --chown=node:node docker/claude/agent-container/ /home/node/.agent-container/claude/
 COPY --chown=node:node .powbox-staging/agent.md.tmpl /home/node/.agent-container/codex/agent.md.tmpl
+# Muse's seed directory holds only the instruction template and the build
+# stamps. It is created whether or not the opt-in binary is baked (a few
+# kilobytes), so opting in later changes no layer but the binary's own;
+# entrypoint-agent.sh runs the Muse hook only where `muse` is on PATH.
+COPY --chown=node:node .powbox-staging/agent.md.tmpl /home/node/.agent-container/muse/agent.md.tmpl
 
 # The Codex seed dir's skills come ENTIRELY from Roubtec/agent-skills
 # (codex/dev-skills/skills/ — the shared dev-workflow skills plus the relocated
@@ -259,8 +268,8 @@ ARG POWBOX_COMMIT=unknown
 ARG POWBOX_COMMIT_CODEX=unknown
 ARG POWBOX_COMMIT_BASE=unknown
 ARG AGENT_SKILLS_COMMIT=unknown
-RUN date +%s%N | tee /home/node/.agent-container/claude/build-epoch /home/node/.agent-container/codex/build-epoch >/dev/null \
-    && printf '%s\n' "${POWBOX_COMMIT}" | tee /home/node/.agent-container/claude/build-commit /home/node/.agent-container/codex/build-commit >/dev/null \
+RUN date +%s%N | tee /home/node/.agent-container/claude/build-epoch /home/node/.agent-container/codex/build-epoch /home/node/.agent-container/muse/build-epoch >/dev/null \
+    && printf '%s\n' "${POWBOX_COMMIT}" | tee /home/node/.agent-container/claude/build-commit /home/node/.agent-container/codex/build-commit /home/node/.agent-container/muse/build-commit >/dev/null \
     && mkdir -p /home/node/.powbox \
     && printf '%s\n' "${POWBOX_COMMIT_BASE}" > /home/node/.powbox/base.commit \
     && printf '%s\n' "${POWBOX_COMMIT}" > /home/node/.powbox/claude.commit \
@@ -278,9 +287,9 @@ RUN date +%s%N | tee /home/node/.agent-container/claude/build-epoch /home/node/.
 COPY .powbox-staging/agent-reference/ /usr/local/share/agent-reference/
 # The known-limitations convention (docs/agent-reference.md) has a reader find
 # the document through this variable, so the image names its own here. An
-# image ENV reaches the entrypoint, the agent it execs (Claude or Codex), the
-# peer either starts and every shell under them. Pinned by a Stage 1 smoke
-# probe and by scripts/test-agent-instructions.sh.
+# image ENV reaches the entrypoint, the agent it execs, the peer that agent
+# starts and every shell under them. Pinned by a Stage 1 smoke probe and by
+# scripts/test-agent-instructions.sh.
 ENV AGENT_KNOWN_LIMITATIONS=/usr/local/share/agent-reference/known-limitations.md
 
 # --- Entrypoint, setup hooks, and worktree helpers ---------------------------
@@ -301,6 +310,7 @@ COPY --chmod=755 \
     docker/shared/entrypoint-agent.sh \
     docker/shared/entrypoint-claude-hook.sh \
     docker/shared/entrypoint-codex-hook.sh \
+    docker/shared/entrypoint-muse-hook.sh \
     docker/shared/seed-skills.sh \
     docker/shared/seed-claude-plugins.sh \
     docker/shared/sync-codex-skills.sh \
@@ -358,7 +368,10 @@ COPY --chmod=755 .agent-skills-src/plugins/dev-skills/bin/gh-review-threads \
 # chain plus the environment, SHELL, WORKDIR and USER a RUN inherits): the build
 # script compares it against the next build's parent to tell whether that layer
 # will be reused (same parent signature AND same Codex version) and thus whether
-# to carry its commit forward. Declared last so they only rebuild this trivial
+# to carry its commit forward. powbox.muse.launchable is static: it says this
+# image's entrypoint can run Muse as the primary agent, which powbox.muse.version
+# cannot, because images built before `cm` carry that label too; the launcher
+# refuses `cm` without it. Declared last so they only rebuild this trivial
 # metadata layer.
 ARG POWBOX_PARENT_SIGNATURE=""
 LABEL powbox.commit.base="${POWBOX_COMMIT_BASE}" \
@@ -368,6 +381,7 @@ LABEL powbox.commit.base="${POWBOX_COMMIT_BASE}" \
       powbox.codex.version="${CODEX_VERSION}" \
       powbox.claude.version="${CLAUDE_CODE_VERSION}" \
       powbox.muse.version="${MUSE_VERSION}" \
+      powbox.muse.launchable="1" \
       powbox.agent-skills.commit="${AGENT_SKILLS_COMMIT}"
 
 ENTRYPOINT ["/usr/local/bin/entrypoint-agent.sh"]

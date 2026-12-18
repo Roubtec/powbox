@@ -1380,7 +1380,7 @@ assert_not_contains "agent-image-info: no muse row without the label" \
 mkimage "$INFO_STATE" "$AGENT" powbox.commit.base=c0 powbox.commit.codex=c1 powbox.commit.claude=c2 powbox.codex.version=0.50.0 powbox.claude.version=2.0.0 \
 	powbox.muse.version=1.4.18-R8587.1
 assert_contains "agent-image-info: muse row when baked" \
-	"$(with_fakes "$INFO_STATE" bash -c '. "$0"; agent-image-info' "$ROOT_DIR/shell/powbox.sh" 2>&1)" "muse:         1.4.18-R8587.1  (optional reviewer)"
+	"$(with_fakes "$INFO_STATE" bash -c '. "$0"; agent-image-info' "$ROOT_DIR/shell/powbox.sh" 2>&1)" "muse:         1.4.18-R8587.1  (optional harness)"
 mkimage "$INFO_STATE" "$AGENT" powbox.commit.base=c0 powbox.commit.codex=c1 powbox.commit.claude=c2 powbox.codex.version=0.50.0 powbox.claude.version=2.0.0 \
 	powbox.muse.version=none
 assert_not_contains "agent-image-info: no muse row when built without it" \
@@ -1389,7 +1389,7 @@ if $HAVE_PWSH; then
 	mkimage "$INFO_STATE" "$AGENT" powbox.commit.base=c0 powbox.commit.codex=c1 powbox.commit.claude=c2 powbox.codex.version=0.50.0 powbox.claude.version=2.0.0 \
 		powbox.muse.version=1.4.18-R8587.1
 	assert_contains "agent-image-info: PowerShell muse row when baked" \
-		"$(with_fakes "$INFO_STATE" pwsh -NoProfile -Command ". '$ROOT_DIR/shell/powbox.ps1'; agent-image-info" 2>&1)" "muse:         1.4.18-R8587.1  (optional reviewer)"
+		"$(with_fakes "$INFO_STATE" pwsh -NoProfile -Command ". '$ROOT_DIR/shell/powbox.ps1'; agent-image-info" 2>&1)" "muse:         1.4.18-R8587.1  (optional harness)"
 fi
 
 # ---------------------------------------------------------------------------

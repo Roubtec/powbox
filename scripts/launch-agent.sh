@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AGENT="${1:?usage: launch-agent.sh <claude|codex> [project-path | repo-spec] [--build] [--detach] [--shell] [--volatile] [--persist] [--resume] [--continue] [--exec <task> (codex only)] [--isolated [--repo <spec>] [--name <label>] [--ref <branch>] [--reclone]]}"
+AGENT="${1:?usage: launch-agent.sh <claude|codex|muse> [project-path | repo-spec] [--build] [--detach] [--shell] [--volatile] [--persist] [--resume] [--continue] [--exec <task> (codex only)] [--isolated [--repo <spec>] [--name <label>] [--ref <branch>] [--reclone]]}"
 shift
 
 case "$AGENT" in
-claude | codex) ;;
+claude | codex | muse) ;;
 *)
 	echo "Unknown agent: $AGENT" >&2
 	exit 1
@@ -1340,6 +1340,18 @@ WT_PLAYWRIGHT_BROWSERS_DIR="${WORKSPACE_MOUNT}/.worktrees/.ms-playwright"
 # runroots/namespaces sharing one graphroot corrupt each other's metadata and
 # lifecycle state. A shared image cache is a separate concern (additionalimagestores).
 PODMAN_VOLUME="agent-podman-${CONTAINER_NAME}"
+# Per-container volume for Muse Code's data directory (~/.local/share/muse: its
+# sessions and their index), mounted only in a Muse container. Left in the
+# writable layer it would be deleted by every recreate below, the --continue
+# flag change among them, which removes the very session `cm --continue` asks
+# for; the other agents keep their history on the shared config volumes. Keyed
+# by the container like PODMAN_VOLUME rather than shared like muse-config,
+# because the directory also holds runtime state and a SQLite index that two
+# running containers must not share.
+MUSE_DATA_VOLUME=""
+if [ "$AGENT" = "muse" ]; then
+	MUSE_DATA_VOLUME="agent-muse-${CONTAINER_NAME}"
+fi
 if [ "$ISOLATED" = true ]; then
 	# The one per-instance workspace volume that REPLACES the host bind mount plus
 	# the dir-mounted agent-nm-*/agent-wt-* shadows: the clone, node_modules,
@@ -1525,11 +1537,11 @@ fi
 # container a default launch leaves behind would otherwise make the final
 # `run --name` fail with a name conflict. Remove a stopped one, as the recreate
 # paths below do; its named volumes (config, node_modules, .worktrees, Podman
-# storage, a self-hosted agent-ws-* workspace) are kept, only its writable layer
-# goes. A running one is refused rather than killed, so a live session is never
-# cut off. This is where a volatile launch's container decision is made: it
-# leaves no existing container, so every reuse and recreate check below falls
-# through to a fresh create.
+# storage, Muse's sessions, a self-hosted agent-ws-* workspace) are kept, only
+# its writable layer goes. A running one is refused rather than killed, so a
+# live session is never cut off. This is where a volatile launch's container
+# decision is made: it leaves no existing container, so every reuse and recreate
+# check below falls through to a fresh create.
 if [ "$VOLATILE" = true ] && [ "$CONTAINER_EXISTS" = true ]; then
 	if [ "$CONTAINER_RUNNING" = true ]; then
 		echo "Container ${CONTAINER_NAME} is running; stop it before --volatile (it replaces the container with a fresh one), or relaunch without --volatile to attach to it." >&2
@@ -1875,6 +1887,39 @@ if [ "$CONTAINER_EXISTS" = true ]; then
 	exec docker start -ai "$CONTAINER_NAME"
 fi
 
+# Muse Code is an opt-in build input (MUSE_VERSION, default none), so the image
+# may not carry it, and an image built before `cm` existed carries it as a peer
+# reviewer only: its entrypoint does not know Muse as a primary agent and would
+# set the container up for Claude, leaving Muse without its instruction file.
+# powbox.muse.version cannot tell those two images apart, so the agent image
+# also declares a static powbox.muse.launchable label. Like the self-hosted
+# guard below, this is reached only on the create/recreate path and is skipped
+# when the image is absent.
+if [ "$AGENT" = "muse" ] && docker image inspect powbox-agent:latest >/dev/null 2>&1; then
+	muse_baked="$(docker image inspect powbox-agent:latest \
+		--format '{{ index .Config.Labels "powbox.muse.version" }}' 2>/dev/null || true)"
+	case "$muse_baked" in
+	"" | none | "<no value>")
+		echo "Error: this agent image carries no Muse Code, so there is nothing for cm to launch." >&2
+		echo "Muse is an opt-in build input. Add it, then relaunch:" >&2
+		echo "  build.sh agent --muse-version latest    # build.ps1 agent -MuseVersion latest on Windows" >&2
+		exit 1
+		;;
+	esac
+	muse_launchable="$(docker image inspect powbox-agent:latest \
+		--format '{{ index .Config.Labels "powbox.muse.launchable" }}' 2>/dev/null || true)"
+	case "$muse_launchable" in
+	"" | "<no value>")
+		echo "Error: this agent image bakes Muse Code as a peer reviewer only: it was built before cm existed," >&2
+		echo "so it would set the container up for Claude instead of Muse." >&2
+		echo "Rebuild the agent image (its Muse version choice is kept), then relaunch:" >&2
+		echo "  build.sh agent    # build.ps1 agent on Windows" >&2
+		exit 1
+		;;
+	esac
+	unset muse_baked muse_launchable
+fi
+
 # Self-hosted capability guard (Task 001a, Approach B). The clone-into-volume path
 # for --isolated lives entirely in the BASE image layer (seed-workspace.sh plus
 # entrypoint-core.sh's clone call), so an agent image whose base predates
@@ -1928,6 +1973,22 @@ elif [ "$AGENT" = "claude" ]; then
 		CMD=(sh -c 'slug=$(printf %s "$PWD" | sed "s/[^a-zA-Z0-9-]/-/g"); if ls "$HOME/.claude/projects/$slug"/*.jsonl >/dev/null 2>&1; then exec claude --dangerously-skip-permissions --continue; else exec claude --dangerously-skip-permissions; fi')
 	else
 		CMD=(claude --dangerously-skip-permissions)
+	fi
+elif [ "$AGENT" = "muse" ]; then
+	if [ "$CONTINUE" = true ]; then
+		# `muse resume --last` exits with "no retained sessions found for this
+		# workspace" instead of starting a fresh session, so probe first.
+		# `muse export --last --out <file>` is the non-interactive form of the same
+		# lookup: it exits non-zero when this workspace has no retained session and
+		# never opens the session picker when given --out. The export itself is
+		# discarded. The sessions it looks through are on MUSE_DATA_VOLUME, so
+		# they outlive the recreate a --continue flag change causes.
+		# The single quotes are deliberate: $probe must expand in the container's
+		# shell at runtime, not in this launcher.
+		# shellcheck disable=SC2016
+		CMD=(sh -c 'probe=$(mktemp -d) || exec muse --yolo; if muse export --last --out "$probe/session.json" </dev/null >/dev/null 2>&1; then rm -rf "$probe"; exec muse resume --last --yolo; else rm -rf "$probe"; exec muse --yolo; fi')
+	else
+		CMD=(muse --yolo)
 	fi
 else
 	if [ "$CONTINUE" = true ]; then
@@ -2005,10 +2066,16 @@ if [ "$ISOLATED" = true ]; then
 	if [ "$RECLONE" = true ]; then
 		WS_PREP_CMD='find /mnt/workspace -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null; '"$WS_PREP_CMD"
 	fi
+	MUSE_PREP_VOL_ARGS=()
+	if [ -n "$MUSE_DATA_VOLUME" ]; then
+		MUSE_PREP_VOL_ARGS=(-v "${MUSE_DATA_VOLUME}:/mnt/muse-data")
+		WS_PREP_CMD="$WS_PREP_CMD"' && chown node:node /mnt/muse-data'
+	fi
 	docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps --user root --entrypoint /bin/sh \
 		-v "${WS_VOLUME}:/mnt/workspace" \
 		-v "${PODMAN_VOLUME}:/mnt/containers" \
 		-v "agent-podman-imagestore:/mnt/podman-imagestore" \
+		"${MUSE_PREP_VOL_ARGS[@]}" \
 		agent \
 		-lc "$WS_PREP_CMD"
 else
@@ -2028,6 +2095,10 @@ else
 	if [ "$MOUNT_WORKTREES_VOLUME" = true ]; then
 		PREP_VOL_ARGS+=(-v "${WT_VOLUME}:/mnt/worktrees")
 		PREP_PATHS="/mnt/worktrees $PREP_PATHS"
+	fi
+	if [ -n "$MUSE_DATA_VOLUME" ]; then
+		PREP_VOL_ARGS+=(-v "${MUSE_DATA_VOLUME}:/mnt/muse-data")
+		PREP_PATHS="/mnt/muse-data $PREP_PATHS"
 	fi
 	docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps --user root --entrypoint /bin/sh \
 		"${PREP_VOL_ARGS[@]}" \
@@ -2180,6 +2251,11 @@ if [ "$ISOLATED" != true ] && [ "$MOUNT_WORKTREES_VOLUME" = true ]; then
 	WORKSPACE_VOL_ARGS+=(-v "${WT_VOLUME}:${WORKSPACE_MOUNT}/.worktrees")
 fi
 
+MUSE_DATA_VOL_ARGS=()
+if [ -n "$MUSE_DATA_VOLUME" ]; then
+	MUSE_DATA_VOL_ARGS=(-v "${MUSE_DATA_VOLUME}:/home/node/.local/share/muse")
+fi
+
 CONTINUE_LABEL="false"
 if [ "$CONTINUE" = true ]; then
 	CONTINUE_LABEL="true"
@@ -2289,6 +2365,7 @@ fi
 		"${GIT_CONFIG_ARGS[@]}" \
 		"${GH_CONFIG_ARGS[@]}" \
 		"${WORKSPACE_VOL_ARGS[@]}" \
+		"${MUSE_DATA_VOL_ARGS[@]}" \
 		-v "${PODMAN_VOLUME}:/home/node/.local/share/containers" \
 		-v "agent-podman-imagestore:/mnt/podman-imagestore:ro" \
 		-w "${WORKSPACE_MOUNT}" \

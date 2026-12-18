@@ -18,7 +18,7 @@
 #
 # Behavior toggles (export before sourcing, or before calling the function):
 #
-#   POWBOX_CD_AFTER_LAUNCH  1 (default) = cd into the project dir after `cc`/`cx`
+#   POWBOX_CD_AFTER_LAUNCH  1 (default) = cd into the project dir after `cc`/`cx`/`cm`
 #                           returns when an explicit path was given
 #                           0           = stay in the original directory
 #
@@ -111,13 +111,35 @@ cx() {
     fi
 }
 
+cm() {
+    # Self-hosted: the positional (if any) is a repo spec, not a host path, so the
+    # launcher resolves the repo from --isolated's positional or --repo. Never inject
+    # $PWD here — for the documented "cm --isolated owner/repo --name foo" form that
+    # would pass TWO positionals ($PWD and owner/repo) and fail. Never cd afterward.
+    if _powbox_arg_present --isolated "$@"; then
+        "$POWBOX_ROOT/commands/muse-container.sh" "$@"
+    elif [ $# -eq 0 ] || [[ "$1" == -* ]]; then
+        "$POWBOX_ROOT/commands/muse-container.sh" "$PWD" "$@"
+    else
+        local target="$1"; shift
+        "$POWBOX_ROOT/commands/muse-container.sh" "$target" "$@"
+        local rc=$?
+        # In self-hosted (--isolated) mode the positional is a repo spec, not a
+        # path, so never cd into it.
+        if [ $rc -eq 0 ] && _powbox_should_cd && ! _powbox_arg_present --isolated "$@"; then
+            cd "$target" || echo "powbox: warning: could not cd into '$target'" >&2
+        fi
+        return $rc
+    fi
+}
+
 _powbox_isolated_by_name() {
     local agent_prefix="$1" lookup_name="$2"
     local name cand=()
     while IFS= read -r name; do
         # Docker's name filter is a substring match, not an anchored prefix, so
         # name=claude- also matches a self-hosted codex-claude-... slug (and vice
-        # versa). Post-filter to a strict prefix so cci/cxi never pick up the other
+        # versa). Post-filter to a strict prefix so cci/cxi/cmi never pick up another
         # agent's container and report a false ambiguity or resume the wrong one.
         case "$name" in
         "$agent_prefix"*) cand+=("$name") ;;
@@ -189,6 +211,14 @@ cxi() {
     _powbox_resume_isolated_by_name "Codex" "codex-" cx "$1"
 }
 
+cmi() {
+    if [ $# -ne 1 ]; then
+        echo "usage: cmi <name>" >&2
+        return 2
+    fi
+    _powbox_resume_isolated_by_name "Muse" "muse-" cm "$1"
+}
+
 agent-prune-volumes() {
     "$POWBOX_ROOT/commands/prune-volumes.sh" "$@"
 }
@@ -208,12 +238,13 @@ _powbox_list_exited() {
     done < <(docker ps -a --format "{{.Names}}" --filter "status=exited" --filter "name=$prefix")
 }
 
-# Print every exited claude-*/codex- container name agent-prune-stopped would
+# Print every exited claude-*/codex-*/muse-* container name agent-prune-stopped would
 # remove. agent-prune feeds this to the volume prune so its dry-run does not count
 # those soon-to-be-removed containers' volumes as still-expected.
 _powbox_list_exited_agents() {
     _powbox_list_exited "claude-"
     _powbox_list_exited "codex-"
+    _powbox_list_exited "muse-"
 }
 
 # Remove all exited containers whose name matches the given prefix filter.
@@ -247,12 +278,13 @@ agent-prune-stopped() {
     done
     _powbox_prune_exited "claude-" "$dry_run"
     _powbox_prune_exited "codex-" "$dry_run"
+    _powbox_prune_exited "muse-" "$dry_run"
 }
 
 agent-prune() {
     # Forward flags to both halves so --dry-run previews the whole operation and
     # --yes applies to the volume prune. The stopped-container prune removes
-    # exited claude-*/codex- containers; capture their names first and hand them to
+    # exited claude-*/codex-*/muse-* containers; capture their names first and hand them to
     # the volume prune so its orphan calculation treats them as gone. Without this a
     # `--dry-run` under-reports: the exited containers are still present (the dry-run
     # didn't remove them), so prune-volumes counts their full-name-keyed
@@ -328,11 +360,11 @@ agent-image-info() {
     esac
     printf '  codex:        %s  (codex %s)\n' "$(_powbox_norm_label "$codex")" "$(_powbox_norm_label "$codexver")"
     printf '  claude/top:   %s  (claude %s)\n' "$(_powbox_norm_label "$claude")" "$(_powbox_norm_label "$claudever")"
-    # Muse Code is an opt-in peer reviewer copied in above Claude; it has no
+    # Muse Code is an opt-in harness copied in above Claude; it has no
     # powbox commit of its own, so only the release it was built with is shown.
     case "$musever" in
         "" | "<no value>" | none) ;;
-        *) printf '  muse:         %s  (optional reviewer)\n' "$musever" ;;
+        *) printf '  muse:         %s  (optional harness)\n' "$musever" ;;
     esac
     local head
     if head="$(git -C "$POWBOX_ROOT" rev-parse --short HEAD 2>/dev/null)"; then
@@ -660,8 +692,12 @@ cx-list() {
     _powbox_agent_list --filter "name=codex-"
 }
 
+cm-list() {
+    _powbox_agent_list --filter "name=muse-"
+}
+
 agent-list() {
-    _powbox_agent_list --filter "name=claude-" --filter "name=codex-"
+    _powbox_agent_list --filter "name=claude-" --filter "name=codex-" --filter "name=muse-"
 }
 
 agent-volumes() {

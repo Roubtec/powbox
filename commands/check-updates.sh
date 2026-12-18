@@ -11,7 +11,7 @@
 #     codex	<ok|stale|unknown>	<baked-version|->	<latest-version|->
 #     muse	<ok|stale|unknown>	<baked-release|->	<wanted-release|->
 #
-# The muse row is OPTIONAL: Muse Code is an opt-in peer reviewer, so the row is
+# The muse row is OPTIONAL: Muse Code is an opt-in harness, so the row is
 # printed only when the image already carries it or POWBOX_MUSE_VERSION asks for
 # it. Its "latest" column is what the next build should carry:
 # POWBOX_MUSE_VERSION when that pins a full release id, the stable channel's

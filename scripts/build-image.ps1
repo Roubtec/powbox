@@ -3,7 +3,7 @@ param(
   [string]$Target = "all",
   [string]$ClaudeVersion = "latest",
   [string]$CodexVersion = "latest",
-  # Muse Code is an opt-in peer reviewer: "none" bakes no binary. Left empty,
+  # Muse Code is an opt-in harness: "none" bakes no binary. Left empty,
   # Resolve-MuseVersion falls back to POWBOX_MUSE_VERSION, then to what
   # powbox-agent:latest was built with, then to "none" (see build-image.sh).
   [string]$MuseVersion = "",

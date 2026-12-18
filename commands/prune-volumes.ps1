@@ -8,11 +8,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$containerNames = @(docker ps -a --filter "name=claude-" --filter "name=codex-" --format "{{.Names}}")
+$containerNames = @(docker ps -a --filter "name=claude-" --filter "name=codex-" --filter "name=muse-" --format "{{.Names}}")
 $expectedVolumes = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 # When invoked via `agent-prune`, the stopped-container prune removes exited
-# claude-*/codex- containers before us. In a real run they are already gone from
+# claude-*/codex-*/muse-* containers before us. In a real run they are already gone from
 # `docker ps -a` here, but in a -WhatIf preview nothing was removed, so agent-prune
 # passes their names in POWBOX_PRUNE_REMOVED_CONTAINERS and we treat them as
 # already-removed — otherwise the preview would count their full-name-keyed
@@ -29,7 +29,7 @@ if ($env:POWBOX_PRUNE_REMOVED_CONTAINERS) {
 }
 
 # Collect expected (protected) volumes by deriving them from each existing
-# claude-*/codex-* container's ACTUAL mounts, not by constructing
+# claude-*/codex-*/muse-* container's ACTUAL mounts, not by constructing
 # agent-{nm,wt,ws,podman}-<name> from the container name. Name-construction
 # over-expected volumes a container does not really mount: a dir-mounted container
 # relaunched without a package.json mounts no nm/wt (MOUNT_WORKSPACE_VOLUMES=off),
@@ -55,7 +55,7 @@ foreach ($containerName in $containerNames) {
         continue
     }
 
-    if ($containerName -like 'claude-*' -or $containerName -like 'codex-*') {
+    if ($containerName -like 'claude-*' -or $containerName -like 'codex-*' -or $containerName -like 'muse-*') {
         # `docker inspect` emits one mount Name per line (bind mounts render an
         # empty Name, skipped below; anonymous volumes carry a hex name that never
         # matches the agent-* prefixes). stderr is dropped so a container that
@@ -63,7 +63,7 @@ foreach ($containerName in $containerNames) {
         # no-op, not a hard error.
         $mountedVolumes = @(docker inspect --format '{{range .Mounts}}{{println .Name}}{{end}}' $containerName 2>$null)
         foreach ($mountedVolume in $mountedVolumes) {
-            if ($mountedVolume -like 'agent-nm-*' -or $mountedVolume -like 'agent-wt-*' -or $mountedVolume -like 'agent-ws-*' -or $mountedVolume -like 'agent-podman-*') {
+            if ($mountedVolume -like 'agent-nm-*' -or $mountedVolume -like 'agent-wt-*' -or $mountedVolume -like 'agent-ws-*' -or $mountedVolume -like 'agent-podman-*' -or $mountedVolume -like 'agent-muse-*') {
                 [void]$expectedVolumes.Add($mountedVolume)
             }
         }
@@ -75,14 +75,15 @@ foreach ($containerName in $containerNames) {
 # candidate glob below but is never an orphan. Always expect it.
 [void]$expectedVolumes.Add("agent-podman-imagestore")
 
-# Candidates: agent-nm-* / agent-wt-* / agent-ws-* / agent-podman-* plus the
-# deprecated shared store (agent-pnpm-store), which nothing mounts anymore now that
-# the store is per-container inside each agent-wt-* volume.
-$candidateVolumes = @(docker volume ls --format "{{.Name}}" | Where-Object { $_ -like 'agent-nm-*' -or $_ -like 'agent-wt-*' -or $_ -like 'agent-ws-*' -or $_ -like 'agent-podman-*' -or $_ -eq 'agent-pnpm-store' })
+# Candidates: agent-nm-* / agent-wt-* / agent-ws-* / agent-podman-* /
+# agent-muse-* (a Muse container's session history) plus the deprecated shared
+# store (agent-pnpm-store), which nothing mounts anymore now that the store is
+# per-container inside each agent-wt-* volume.
+$candidateVolumes = @(docker volume ls --format "{{.Name}}" | Where-Object { $_ -like 'agent-nm-*' -or $_ -like 'agent-wt-*' -or $_ -like 'agent-ws-*' -or $_ -like 'agent-podman-*' -or $_ -like 'agent-muse-*' -or $_ -eq 'agent-pnpm-store' })
 $pruneCandidates = @($candidateVolumes | Where-Object { -not $expectedVolumes.Contains($_) })
 
 if ($pruneCandidates.Count -eq 0) {
-    Write-Host 'No orphaned agent-nm-*/agent-wt-*/agent-ws-*/agent-podman-* (or deprecated agent-pnpm-store) volumes found.'
+    Write-Host 'No orphaned agent-nm-*/agent-wt-*/agent-ws-*/agent-podman-*/agent-muse-* (or deprecated agent-pnpm-store) volumes found.'
     return
 }
 

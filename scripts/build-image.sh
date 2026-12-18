@@ -9,7 +9,7 @@ shift || true
 
 CLAUDE_CODE_VERSION="latest"
 CODEX_VERSION="latest"
-# Muse Code is an opt-in peer reviewer. --muse-version sets it for one build;
+# Muse Code is an opt-in harness. --muse-version sets it for one build;
 # without it, resolve_muse_version (scripts/build-image-lib.sh) falls back to the
 # standing POWBOX_MUSE_VERSION, then to what powbox-agent:latest was built with,
 # and only then to `none` — so a wrapper that never passes the flag (agent-update

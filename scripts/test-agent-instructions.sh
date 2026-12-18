@@ -112,9 +112,10 @@ assert_eq "docker/agent/Dockerfile sets the variable once, to the baked document
 	"$(grep -E '^ENV AGENT_KNOWN_LIMITATIONS=' "$ROOT_DIR/docker/agent/Dockerfile" || true)" \
 	"ENV AGENT_KNOWN_LIMITATIONS=${REFERENCE_DIR}/known-limitations.md"
 
-echo "Test: both hooks render the instruction file with the same variable list"
+echo "Test: every hook renders the instruction file with the same variable list"
 hook_vars() { grep -oE "envsubst '[^']*'" "$ROOT_DIR/docker/shared/$1"; }
 assert_eq "the Claude and Codex hooks agree" "$(hook_vars entrypoint-claude-hook.sh)" "$(hook_vars entrypoint-codex-hook.sh)"
+assert_eq "the Claude and Muse hooks agree" "$(hook_vars entrypoint-claude-hook.sh)" "$(hook_vars entrypoint-muse-hook.sh)"
 assert_eq "this suite renders with the hooks' list" "$(hook_vars entrypoint-claude-hook.sh)" \
 	"envsubst '\${AGENT_NAME} \${AGENT_AUTONOMY_FLAG} \${AGENT_CONFIG_DIR} \${AGENT_PEERS}'"
 

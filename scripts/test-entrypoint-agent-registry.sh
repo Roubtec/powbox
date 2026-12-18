@@ -330,6 +330,33 @@ EOF
 		ko "a concurrent first start: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
 	fi
 
+	# The same pair of first starts on a volume with no rules file. The stand-in
+	# `envsubst` runs the other start's whole hook once this one's render has
+	# created the file and before it has written a byte of it. The other start
+	# must not take that file for one the user made.
+	rm -rf "$CFG"
+	mkdir -p "$CFG" "$WORK_ROOT/render-bin"
+	REAL_ENVSUBST="$(command -v envsubst)"
+	cat >"$WORK_ROOT/render-bin/envsubst" <<EOF
+#!/usr/bin/env bash
+PATH="\${PATH#$WORK_ROOT/render-bin:}" bash "$MUSE_HOOK" </dev/null >/dev/null 2>"$WORK_ROOT/other-hook.err" ||
+	echo "exit \$?" >>"$WORK_ROOT/other-hook.err"
+exec "$REAL_ENVSUBST" "\$@"
+EOF
+	chmod +x "$WORK_ROOT/render-bin/envsubst"
+	if HOOK_PATH="$WORK_ROOT/render-bin" hook 300; then
+		if [ -e "$CFG/AGENTS.md.pre-powbox.bak" ]; then
+			ko "a concurrent first start on an empty volume: the file being rendered was kept as if the user had made it"
+		else
+			ok "a concurrent first start on an empty volume: no backup is made"
+		fi
+		is "...the other start ran and said nothing" "$(cat "$WORK_ROOT/other-hook.err" 2>&1)" ""
+		is "...the rendered file is in place" "$(head -n 1 "$CFG/AGENTS.md")" "name=Muse flag=--yolo dir=$CFG"
+		is "...and the epoch is recorded" "$(cat "$CFG/.instruction-epoch" 2>/dev/null)" "300"
+	else
+		ko "a concurrent first start on an empty volume: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
+	fi
+
 	rm -rf "$CFG"
 	mkdir -p "$CFG"
 	rm -f "$SEED/agent.md.tmpl"

@@ -51,10 +51,14 @@ if [ -f "$AGENT_TMPL" ]; then
 				echo "[muse-hook] kept the existing $INSTRUCTION_FILE as $BACKUP_TMP before rendering the container instructions over it (it could not be linked to $BACKUP_FILE)." >&2
 			fi
 		fi
+		# The epoch goes down before the render, not after it as in the other
+		# hooks: the check above reads a rules file with no epoch as the user's,
+		# and a concurrent first start would otherwise find this render's file
+		# in that state and keep it as a backup.
+		echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
 		# shellcheck disable=SC2016
 		# envsubst needs literal ${VAR} names.
 		envsubst '${AGENT_NAME} ${AGENT_AUTONOMY_FLAG} ${AGENT_CONFIG_DIR} ${AGENT_PEERS}' \
 			<"$AGENT_TMPL" >"$INSTRUCTION_FILE"
-		echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
 	fi
 fi

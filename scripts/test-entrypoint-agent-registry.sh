@@ -364,6 +364,64 @@ EOF
 		ko "a concurrent first start on an empty volume: the hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
 	fi
 
+	# Two images of different builds starting at once. The older one has to read
+	# the volume's epoch only once it holds the lock: read any earlier, the gate
+	# passes on a volume the newer one is about to stamp, and the older rules
+	# then land over the newer ones. The stand-in `envsubst` starts the older
+	# image's hook while the newer one holds the lock mid-render, and lets that
+	# render go on only once the older hook has got as far as its `flock`, which
+	# the stand-in for that on its PATH reports.
+	rm -rf "$CFG"
+	mkdir -p "$CFG" "$WORK_ROOT/older-seed" "$WORK_ROOT/gate-bin" "$WORK_ROOT/wait-bin"
+	echo 100 >"$WORK_ROOT/older-seed/build-epoch"
+	echo "rendered by the older image" >"$WORK_ROOT/older-seed/agent.md.tmpl"
+	if ! command -v flock >/dev/null 2>&1; then
+		echo "  skip flock is not installed: nothing makes an older image's start wait for a newer one's"
+	else
+		REAL_FLOCK="$(command -v flock)"
+		cat >"$WORK_ROOT/wait-bin/flock" <<EOF
+#!/usr/bin/env bash
+: >"$WORK_ROOT/older.waiting"
+exec "$REAL_FLOCK" "\$@"
+EOF
+		# The stand-in runs with the newer hook's lock descriptor open. Passed on
+		# to the older hook's wrapper, it would keep the lock held until that
+		# hook had given up waiting for it.
+		cat >"$WORK_ROOT/gate-bin/envsubst" <<EOF
+#!/usr/bin/env bash
+exec 9>&-
+(
+	AGENT_SEED_DIR="$WORK_ROOT/older-seed" PATH="$WORK_ROOT/wait-bin:\${PATH#$WORK_ROOT/gate-bin:}" \\
+		bash "$MUSE_HOOK"
+	echo "exit \$?" >"$WORK_ROOT/older.done"
+) </dev/null >/dev/null 2>"$WORK_ROOT/older-hook.err" &
+for ((i = 0; i < 200; i++)); do
+	[ -e "$WORK_ROOT/older.waiting" ] && break
+	sleep 0.05
+done
+exec "$REAL_ENVSUBST" "\$@"
+EOF
+		chmod +x "$WORK_ROOT/wait-bin/flock" "$WORK_ROOT/gate-bin/envsubst"
+		if HOOK_PATH="$WORK_ROOT/gate-bin" hook 200; then
+			# The older hook outlives the newer one; its own lock wait bounds it.
+			for ((i = 0; i < 300; i++)); do
+				[ -s "$WORK_ROOT/older.done" ] && break
+				sleep 0.05
+			done
+			if [ -e "$WORK_ROOT/older.waiting" ]; then
+				ok "an older image starting beside a newer one: it reached the lock while the newer one was rendering"
+			else
+				ko "an older image starting beside a newer one: it never reached the lock, so the case proves nothing"
+			fi
+			is "...it took the lock in its turn and ended without a word or a failure" \
+				"$(cat "$WORK_ROOT/older.done" 2>/dev/null):$(grep -c . "$WORK_ROOT/older-hook.err" 2>&1)" "exit 0:0"
+			is "...the newer image's rules stay in place" "$(head -n 1 "$CFG/AGENTS.md")" "name=Muse flag=--yolo dir=$CFG"
+			is "...under the newer image's epoch" "$(cat "$CFG/.instruction-epoch" 2>/dev/null)" "200"
+		else
+			ko "an older image starting beside a newer one: the newer hook exited non-zero ($(cat "$WORK_ROOT/hook.err"))"
+		fi
+	fi
+
 	# A lock that cannot be taken at all is not a held one: the start still
 	# renders.
 	rm -rf "$CFG"

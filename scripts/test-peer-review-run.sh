@@ -4317,7 +4317,8 @@ assert_eq "20k: the review of record is attempt two's" "$(cat "$(jqf "$RUN_RESUL
 #        nothing and is reaped by the helper, on a signed-in answer
 #   21l  and on a signed-out one, whose reason is still read
 #   21m  a `login --status` that never answers is cut off inside the probe's
-#        budget and is unavailable
+#        budget, which a --timeout below the probe's 15-second cap shortens,
+#        and is unavailable
 unset GEMINI_API_KEY AGY_ADC_AUTH
 make_agy_fake() { # <case-dir> <body run after the call is recorded>
 	cat >"$1/bin/agy" <<AGYFAKE
@@ -4481,11 +4482,12 @@ assert_stray_reaped() {
 		[ -n "$stray" ] && kill -9 "$stray" 2>/dev/null
 	fi
 }
-# assert_prompt <label> <seconds taken> — the run did not wait out the stray's
-# or the hung command's 60 seconds.
+# assert_prompt <label> <seconds taken> [<limit>] — the run ended inside
+# <limit> seconds (default 30: it did not wait out the stray's or the hung
+# command's 60).
 assert_prompt() {
 	checks=$((checks + 1))
-	if [ "$2" -ge 30 ]; then
+	if [ "$2" -ge "${3:-30}" ]; then
 		fails=$((fails + 1))
 		printf 'FAIL [%s]: run took %ss\n' "$1" "$2" >&2
 	fi
@@ -4522,13 +4524,16 @@ make_agy_fake "$d" "$AGY_PASS"
 : >"$d/status-hangs"
 t0=$(date +%s)
 # shellcheck disable=SC2046
-run "$d" $(std_args "$d" agy 4)
+run "$d" $(std_args "$d" agy 2)
 t1=$(date +%s)
 assert_eq "21m: a sign-in probe that never answers is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
 assert_eq "21m: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
 assert_eq "21m: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
 assert_contains "21m: the reason names the probe" "$(jqf "$RUN_RESULT" .reason)" "agy login --status failed"
-assert_prompt "21m: the hung probe is cut off inside its budget" "$((t1 - t0))"
+# --timeout 2 has the probe stopped after about a second. One that ignored it
+# and ran to its own 15-second cap would be stopped at 7.5, so the limit sits
+# between the two.
+assert_prompt "21m: the hung probe is cut off inside --timeout, not at the probe's own cap" "$((t1 - t0))" 6
 
 if [ "$fails" -ne 0 ]; then
 	echo "peer-review-run unit test: $fails/$checks checks FAILED." >&2

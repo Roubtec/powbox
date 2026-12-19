@@ -80,6 +80,7 @@ env AGY_CLI_DISABLE_AUTO_UPDATE=true agy --print=<prompt> --output-format json \
 - The settings file is the read-only restraint. It pins the asking execution mode (`"agentMode": ""`), the `request-review` tool permission and non-workspace access off, so that none of the three comes from the user's saved settings; it denies every file write, MCP tool and URL; and it allows a short list of read-only `git` subcommands. Everything else would need approval, which a headless run cannot get.
 - `--settings` and `--no-server` are passed whatever the CLI's `--help` printed, so a CLI without either fails the attempt instead of reviewing unrestrained or leaving a server behind.
 - A CLI with no credential set up is reported `unavailable` from `agy login --status`, before a review is launched.
+  That probe runs under the same supervision as the help capture: its answer is read from `agy-login-status.txt` in the attempt directory rather than through a pipe, so a child it left holding its output could not stall the run, and anything it leaves behind is reaped; one that never answers is cut off within 15 seconds and reported `unavailable`.
 
 It is a restraint, not a sandbox, and these residuals are known and untested:
 

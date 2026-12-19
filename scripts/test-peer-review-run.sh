@@ -4312,6 +4312,12 @@ assert_eq "20k: the review of record is attempt two's" "$(cat "$(jqf "$RUN_RESUL
 #   21i  an issues verdict is reported as issues
 #   21j  that sign-in wording is matched for agy alone: on a failed muse run it
 #        stays `failed`
+#   21k  the sign-in probe can neither hang nor leak, like the help probe in
+#        (13): a child of `login --status` that inherits its stdout delays
+#        nothing and is reaped by the helper, on a signed-in answer
+#   21l  and on a signed-out one, whose reason is still read
+#   21m  a `login --status` that never answers is cut off inside the probe's
+#        budget and is unavailable
 unset GEMINI_API_KEY AGY_ADC_AUTH
 make_agy_fake() { # <case-dir> <body run after the call is recorded>
 	cat >"$1/bin/agy" <<AGYFAKE
@@ -4322,6 +4328,8 @@ if [ "\$1" = --help ]; then
 fi
 if [ "\$1" = login ] && [ "\$2" = --status ]; then
 	echo x >>"$1/status-calls"
+	if [ -n "\${AGY_STATUS_STRAY:-}" ]; then sleep 60 & echo \$! >"\$AGY_STATUS_STRAY"; fi
+	if [ -e "$1/status-hangs" ]; then sleep 60; fi
 	if [ -e "$1/signed-out" ]; then echo "W0101 a log line that is not the reason"; echo "Error: not signed in; run 'agy login' to sign in"; exit 1; fi
 	exit 0
 fi
@@ -4460,6 +4468,67 @@ make_muse_fake "$d" 'echo "error: authentication failed or timed out" >&2; exit 
 # shellcheck disable=SC2046
 run "$d" $(std_args "$d" muse)
 assert_eq "21j: muse is untouched by the agy sign-in wording rule" "$(jqf "$RUN_RESULT" .outcome)" failed
+
+# assert_stray_reaped <label> <pid-file> — the helper itself must have killed
+# the stray before it returned; the test only observes, and cleans up on failure.
+assert_stray_reaped() {
+	local stray
+	stray="$(cat "$2" 2>/dev/null || echo)"
+	checks=$((checks + 1))
+	if [ -z "$stray" ] || still_live "$stray"; then
+		fails=$((fails + 1))
+		printf 'FAIL [%s]: pid %s still alive (or unrecorded) after the run\n' "$1" "${stray:-<none>}" >&2
+		[ -n "$stray" ] && kill -9 "$stray" 2>/dev/null
+	fi
+}
+# assert_prompt <label> <seconds taken> — the run did not wait out the stray's
+# or the hung command's 60 seconds.
+assert_prompt() {
+	checks=$((checks + 1))
+	if [ "$2" -ge 30 ]; then
+		fails=$((fails + 1))
+		printf 'FAIL [%s]: run took %ss\n' "$1" "$2" >&2
+	fi
+}
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+export AGY_STATUS_STRAY="$d/status-stray.pid"
+t0=$(date +%s)
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+t1=$(date +%s)
+assert_eq "21k: a signed-in run still passes with a stray sign-in probe child" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_prompt "21k: the sign-in capture must not hang on the stray child" "$((t1 - t0))"
+assert_stray_reaped "21k: helper reaps the sign-in probe stray" "$AGY_STATUS_STRAY"
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+: >"$d/signed-out"
+export AGY_STATUS_STRAY="$d/status-stray.pid"
+t0=$(date +%s)
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+t1=$(date +%s)
+assert_eq "21l: signed out with a stray is still unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_contains "21l: the reason is still agy's own message" "$(jqf "$RUN_RESULT" .reason)" "not signed in; run 'agy login'"
+assert_eq "21l: the answer is kept in the attempt directory" "$(find "$d/artifacts" -name agy-login-status.txt -type f | wc -l | tr -d ' ')" 1
+assert_prompt "21l: the signed-out capture must not hang on the stray child" "$((t1 - t0))"
+assert_stray_reaped "21l: helper reaps the signed-out probe stray" "$AGY_STATUS_STRAY"
+unset AGY_STATUS_STRAY
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+: >"$d/status-hangs"
+t0=$(date +%s)
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy 4)
+t1=$(date +%s)
+assert_eq "21m: a sign-in probe that never answers is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21m: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "21m: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
+assert_contains "21m: the reason names the probe" "$(jqf "$RUN_RESULT" .reason)" "agy login --status failed"
+assert_prompt "21m: the hung probe is cut off inside its budget" "$((t1 - t0))"
 
 if [ "$fails" -ne 0 ]; then
 	echo "peer-review-run unit test: $fails/$checks checks FAILED." >&2

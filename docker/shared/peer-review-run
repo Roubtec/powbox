@@ -325,22 +325,27 @@
 # does NOT check permission rule strings, so a rule the CLI cannot use is
 # accepted in silence.
 # Like Muse, agy has no enforced read-only mode, and its shell is left as open
-# as Muse's. The adapter never passes `--dangerously-skip-permissions`, and it
-# gives the run a settings file of its own. That file sets the asking execution
-# mode and the `request-review` tool permission itself rather than leaving them
-# to the user's saved settings (`--settings` is documented to override a saved
-# key; that was not observed), denies the file-writing tool, every MCP tool and
-# URL tool (refusals the model is told about), and allows every shell command.
-# The last is not generosity: a command no rule allows needs an approval, and
-# the CLI ends the run there, which lost every review of a real branch tried
-# under the narrow `git` allow list this file first carried. So what keeps a
+# as Muse's. Its approvals are off as Muse's are too: the adapter passes
+# `--dangerously-skip-permissions` where the CLI advertises it, because a
+# headless run has nobody to answer an approval and agy ends the run at the
+# first one it needs. It also gives the run a settings file of its own, which
+# is what a CLI without that flag falls back on. That file sets the asking
+# execution mode and the `request-review` tool permission itself rather than
+# leaving them to the user's saved settings (`--settings` is documented to
+# override a saved key; that was not observed), denies the file-writing tool,
+# every MCP tool and URL tool (refusals the model is told about), and allows
+# every shell command, since a command that needs an approval ended the run
+# and lost every review of a real branch tried under the narrow `git` allow
+# list this file first carried, before the flag was passed. So what keeps a
 # review from writing through the shell is the prompt, which must say the
 # checkout is shared and that file changes are out of scope. The maintainer
 # accepts that: an orchestrator sees a diff or a commit a review round left
 # behind.
-# NOT YET RUN SIGNED IN in this form: `command(*)` was seen to work as an
-# allow rule only with the CLI's terminal sandbox on, and as a deny rule with
-# it off. Known residuals:
+# NOT YET RUN SIGNED IN in this form: the flag was only seen to be accepted
+# beside `--settings`, and `command(*)` was seen to work as an allow rule only
+# with the CLI's terminal sandbox on, and as a deny rule with it off. Whether
+# a deny rule still refuses under the flag was not observed either.
+# Known residuals:
 #   - Anything a shell command can do in the checkout, since no rule refuses
 #     one. (Under the narrow list `git diff --output=f` already wrote a file,
 #     and no deny rule tried against it worked.) The CLI's terminal sandbox
@@ -351,9 +356,10 @@
 #     or replaced by them is untested; if merged, a saved deny rule would
 #     outrank this file's allow and hobble a review.
 #   - Whether a headless run loads the reviewed tree's own `.agents/`
-#     customizations (rules, hooks) is untested: the CLI asks at startup whether
-#     a folder is trusted, and nothing says what a run with no terminal does
-#     in one nobody trusted.
+#     customizations (rules, hooks) is untested. The CLI asks an interactive
+#     session whether a folder is trusted; a headless run in a folder nobody
+#     trusted was seen to start and reach the API without that question, so
+#     the adapter names no trusted folder.
 #   - The signed-in user's own `~/.gemini` rules reach the reviewer.
 # The CLI can also read prompts on stdin (`--input-format stream-json`); that
 # route is not taken because it could not be exercised signed out. The prompt
@@ -393,7 +399,7 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,382p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,388p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
@@ -1811,9 +1817,6 @@ build_cmd_muse() {
 #   --no-server         run the language server inside this process rather than
 #                       attaching to, or starting, a shared background one that
 #                       would outlive the review and escape the reap.
-# No --dangerously-skip-permissions, ever: without it an action that no rule in
-# the settings file allows or denies needs an approval, and a headless run ends
-# there instead of taking it.
 # --settings and --no-server are passed UNCONDITIONALLY, for the reason
 # --disable-write is on Muse: a help probe that printed nothing must not be
 # able to launch a review without the restraint, or one that leaves a server
@@ -1821,6 +1824,12 @@ build_cmd_muse() {
 # The remaining flags are added only where the installed CLI advertises them:
 #   --disable-slash-commands   a prompt line starting with `/` is review text,
 #                       not a command or a skill to expand.
+#   --dangerously-skip-permissions   approves whatever no rule in the settings
+#                       file decides. Without it such an action needs an
+#                       approval, and a headless run ends there. This is the
+#                       maintainer's choice for a developer's tool: a review
+#                       is restrained by its prompt, and an orchestrator sees
+#                       a diff or a commit that a round left behind.
 # AGY_CLI_DISABLE_AUTO_UPDATE keeps a review from replacing the binary under a
 # sibling review; it rides as an `env` prefix, which execs in place.
 readonly AGY_PROMPT_MAX_BYTES=120000
@@ -1828,8 +1837,10 @@ readonly AGY_PROMPT_MAX_BYTES=120000
 # key (not observed), so every key the restraint rests on is named here, not
 # inherited: the asking execution mode (`""`; left unset, a headless run is
 # documented to pick `auto`, which edits workspace files), the tool permission
-# (so that a saved `always-proceed` is not what decides an action no rule here
-# covers) and non-workspace access.
+# (so that, on a CLI without the bypass flag, a saved `always-proceed` is not
+# what decides an action no rule here covers), non-workspace access, and the
+# terminal sandbox, which a saved `true` would switch on and which breaks git
+# in a worktree.
 # `command(*)` is allowed because a command that no rule allows needs an
 # approval, and agy 1.6.1 was seen to end a headless run there. No
 # `command(...)` deny sits beside it: a deny outranks an allow (with
@@ -1843,6 +1854,7 @@ agy_write_settings() { # <file>
   "agentMode": "",
   "toolPermission": "request-review",
   "allowNonWorkspaceAccess": false,
+  "enableTerminalSandbox": false,
   "disableSlashCommands": true,
   "permissions": {
     "deny": [
@@ -1864,6 +1876,7 @@ build_cmd_agy() {
 	CMD=(env AGY_CLI_DISABLE_AUTO_UPDATE=true agy "--print=$(cat "$dir/prompt.txt")")
 	CMD+=(--output-format json --settings "$dir/agy-settings.json" --no-server)
 	provider_supports '--disable-slash-commands' && CMD+=(--disable-slash-commands)
+	provider_supports '--dangerously-skip-permissions' && CMD+=(--dangerously-skip-permissions)
 	if [ -n "$MODEL" ]; then
 		CMD+=(--model "$MODEL")
 		EFFECTIVE_MODEL="$MODEL"

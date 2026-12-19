@@ -4382,7 +4382,7 @@ assert_contains "21a: slash commands off" "$agy_argv" "--disable-slash-commands"
 assert_contains "21a: effort on argv" "$agy_argv" "--effort
 medium"
 assert_not_contains "21a: no model on argv" "$agy_argv" "--model"
-assert_not_contains "21a: permissions are never skipped" "$agy_argv" "--dangerously-skip-permissions"
+assert_contains "21a: approvals are off, so none can end the run" "$agy_argv" "--dangerously-skip-permissions"
 assert_eq "21a: self-update is off for the run" "$(cat "$d/update-env.1")" true
 assert_eq "21a: the settings file is valid JSON" "$(jq -e . "$d/settings-seen.1" >/dev/null 2>&1 && echo ok)" ok
 assert_eq "21a: the settings file sits in this run's artifact tree" "$(tr '\0' '\n' <"$d/argv0.1" | grep -A1 -x -- --settings | tail -1 | grep -c "^$d/artifacts/")" 1
@@ -4390,7 +4390,7 @@ assert_eq "21a: file writes are denied" "$(jq -r '.permissions.deny | index("wri
 assert_eq "21a: MCP tools and URLs are denied" "$(jq -r '[.permissions.deny[] | select(. == "mcp(*)" or . == "read_url(*)" or . == "execute_url(*)")] | length' "$d/settings-seen.1")" 3
 assert_eq "21a: every shell command is allowed, so none needs the approval that ends a run" "$(jq -c '.permissions.allow' "$d/settings-seen.1")" '["command(*)"]'
 assert_eq "21a: no shell command is denied, since a deny rule outranks the allow" "$(jq -r '[.permissions.deny[] | select(startswith("command(") or startswith("unsandboxed("))] | length' "$d/settings-seen.1")" 0
-assert_eq "21a: the terminal sandbox is not switched on" "$(jq -r '.enableTerminalSandbox // false' "$d/settings-seen.1")" false
+assert_eq "21a: the terminal sandbox is pinned off, not inherited" "$(jq -r '.enableTerminalSandbox' "$d/settings-seen.1")" false
 assert_eq "21a: the asking mode is pinned" "$(jq -r '.agentMode' "$d/settings-seen.1")" ""
 assert_eq "21a: the tool permission is pinned, not inherited" "$(jq -r '.toolPermission' "$d/settings-seen.1")" request-review
 assert_eq "21a: non-workspace access is pinned off" "$(jq -r '.allowNonWorkspaceAccess' "$d/settings-seen.1")" false
@@ -4455,6 +4455,8 @@ assert_contains "21g: the settings file is passed without the probe's say-so" "$
 assert_contains "21g: nor is --no-server left to the probe" "$agy_argv" "--no-server"
 assert_not_contains "21g: an unadvertised flag is not passed" "$agy_argv" "--disable-slash-commands"
 assert_not_contains "21g: nor an unadvertised effort" "$agy_argv" "--effort"
+assert_not_contains "21g: nor an unadvertised approval bypass" "$agy_argv" "--dangerously-skip-permissions"
+assert_eq "21g: the settings file still allows every shell command" "$(jq -c '.permissions.allow' "$d/settings-seen.1")" '["command(*)"]'
 assert_eq "21g: effort is reported as not applied" "$(jqf "$RUN_RESULT" .effort)" null
 
 d="$(new_case)"

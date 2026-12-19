@@ -308,9 +308,10 @@
 # CLI's settings select with `"modelProvider": "gemini"`, and
 # `AGY_ADC_AUTH=true`), so the adapter asks it first and a CLI with no route
 # set up is `unavailable` before a review is launched; `--print` takes the
-# prompt as its own value; a signed-out `agy --print` fails within a second
-# when its stdin is a file, but waits 60 seconds for a sign-in when its stdin
-# is /dev/null; and `--settings` rejects an unknown key or a bad value before
+# prompt as its own value; on 1.6.0 a signed-out `agy --print` failed within
+# a second when its stdin was a file and waited 60 seconds on /dev/null (on
+# 1.6.1 it waited 60 seconds and ignored SIGTERM on both, and on a pipe); and
+# `--settings` rejects an unknown key or a bad value before
 # anything else, but does NOT check permission rule strings, so a rule the CLI
 # cannot use is accepted in silence. Documented but not observed: the JSON
 # result envelope, the model and effort flags' effect, and everything the
@@ -345,8 +346,8 @@
 # so a prompt above 120000 bytes is `failed` before anything is launched: keep
 # the diff out of the prompt and let the reviewer read it with `git`. agy's
 # stdin is an empty file: the prompt is not there to be taken for a pasted
-# sign-in code, and a CLI that finds it must sign in fails at once instead of
-# waiting a minute.
+# sign-in code, and on 1.6.0 (not 1.6.1) a signed-out CLI failed at once
+# instead of waiting a minute.
 #
 # Writing the prompt: assume the reviewer is offline. The codex read-only
 # sandbox has no network, the claude adapter gives the reviewer no shell or web
@@ -377,7 +378,7 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,366p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,367p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
@@ -2364,8 +2365,9 @@ run_attempt() {
 	FWD_LINES=0
 	# agy's prompt is on argv, so its stdin is an EMPTY FILE: not the prompt,
 	# which a CLI asking for a sign-in could take for the pasted authorization
-	# code, and not /dev/null, on which a signed-out agy 1.6.0 waits 60 seconds
-	# for that code where it fails within a second on a file.
+	# code, and not /dev/null (on 1.6.0 a signed-out agy waited 60 seconds on
+	# /dev/null but failed within a second on a file; on 1.6.1 it waited 60
+	# seconds and ignored SIGTERM on both, and on a pipe).
 	local stdin_src="$dir/prompt.txt"
 	if [ "$PROVIDER" = agy ]; then
 		stdin_src="$dir/agy-stdin"

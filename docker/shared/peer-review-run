@@ -303,45 +303,53 @@
 # an unreachable one is `unavailable` within seconds: Muse itself does not fail
 # on it, but retries its connections for many minutes on a cached catalog.
 #
-# Antigravity specifics. UNVERIFIED AGAINST A SIGNED-IN CLI: this adapter was
-# written from Google's documentation and from what a signed-out `agy` 1.6.0
-# does, because no subscription was available to run a review with.
-# docs/antigravity-notes.md lists what was observed, what is only documented
-# and what is unknown, with the checks to make on a first signed-in run.
-# Observed on the real binary: `agy login --status` answers in a fraction of a
-# second for every credential route (a stored sign-in, a `GEMINI_API_KEY` the
-# CLI's settings select with `"modelProvider": "gemini"`, and
-# `AGY_ADC_AUTH=true`), so the adapter asks it first and a CLI with no route
-# set up is `unavailable` before a review is launched; `--print` takes the
-# prompt as its own value; on 1.6.0 a signed-out `agy --print` failed within
-# a second when its stdin was a file and waited 60 seconds on /dev/null (on
-# 1.6.1 it waited 60 seconds and ignored SIGTERM on both, and on a pipe); and
-# `--settings` rejects an unknown key or a bad value before
-# anything else, but does NOT check permission rule strings, so a rule the CLI
-# cannot use is accepted in silence. Documented but not observed: the JSON
-# result envelope, the model and effort flags' effect, and everything the
-# settings file is meant to do in a headless run.
-# Like Muse, agy has no enforced read-only mode. The adapter never passes
-# `--dangerously-skip-permissions`, so an action that needs approval is refused
-# (documented as a soft denial in headless runs), and it gives the run a
-# settings file of its own. That file pins the asking execution mode and the
-# `request-review` tool permission, so that neither comes from the user's saved
-# settings, denies every file write, MCP tool and URL, and allows only a short
-# list of read-only `git` subcommands, which is how the reviewer reads the
-# diff. That is a restraint and not a sandbox, so the review prompt should
-# still say the checkout is shared. Known residuals, none of them tested:
-#   - An allow rule matches a command by its leading words, so `git diff
-#     --output=f` rides on an allowed prefix and may write to the checkout,
-#     and `git show HEAD:f > f` may too. No rule in the file refuses them.
-#     Google documents for the Antigravity App that a simple redirect still
-#     prefix-matches and that a `regex:` rule is matched word by word, not
-#     across the line, which leaves no deny that could refuse either. Its
-#     CLI section says neither, so applying both to the CLI is an inference.
+# Antigravity specifics. Signed-in runs have been made on 1.6.1, and
+# docs/antigravity-notes.md lists what they showed, what is still open and
+# what to try next. In short: a small review works end to end (the sign-in
+# probe, the prompt on argv, the settings file, the effort flag, the JSON
+# envelope). The CLI ENDS a headless run at the first command that needs an
+# approval: exit 0, `status: SUCCESS`, an empty `response` and the refused
+# action in `denied_actions`, which this helper reports as `forfeited` with a
+# reason of its own. A refusal by a deny rule, by contrast, is told to the
+# model and the run carries on.
+# Also observed: `agy login --status` answers in a fraction of a second for
+# every credential route (a stored sign-in, a `GEMINI_API_KEY` the CLI's
+# settings select with `"modelProvider": "gemini"`, and `AGY_ADC_AUTH=true`),
+# so the adapter asks it first and a CLI with no route set up is `unavailable`
+# before a review is launched. It does not see a spent allowance, which a run
+# answers with exit 3 and a 429 (`unavailable` too). `--print` takes the prompt
+# as its own value; on 1.6.0 a signed-out `agy --print` failed within a second
+# when its stdin was a file and waited 60 seconds on /dev/null (on 1.6.1 it
+# waited 60 seconds and ignored SIGTERM on both, and on a pipe); and
+# `--settings` rejects an unknown key or a bad value before anything else, but
+# does NOT check permission rule strings, so a rule the CLI cannot use is
+# accepted in silence.
+# Like Muse, agy has no enforced read-only mode, and its shell is left as open
+# as Muse's. The adapter never passes `--dangerously-skip-permissions`, and it
+# gives the run a settings file of its own. That file pins the asking execution
+# mode and the `request-review` tool permission, so that neither comes from the
+# user's saved settings, denies the file-writing tool, every MCP tool and every
+# URL (refusals the model is told about), and allows every shell command. The
+# last is not generosity: a command no rule allows needs an approval, and the
+# CLI ends the run there, which lost every review of a real branch tried under
+# the narrow `git` allow list this file first carried. So what keeps a review
+# from writing through the shell is the prompt, which must say the checkout is
+# shared and that file changes are out of scope. The maintainer accepts that:
+# an orchestrator sees a diff or a commit a review round left behind.
+# NOT YET RUN SIGNED IN in this form: `command(*)` was seen to work as an
+# allow rule only with the CLI's terminal sandbox on, and as a deny rule with
+# it off. Known residuals:
+#   - Anything a shell command can do in the checkout, since no rule refuses
+#     one. (Under the narrow list `git diff --output=f` already wrote a file,
+#     and no deny rule tried against it worked.) The CLI's terminal sandbox
+#     makes the checkout read-only to commands, but breaks git in a worktree
+#     unless the main `.git` is added with `--add-dir`, and the model can leave
+#     it on an allowed command, so it is not switched on.
 #   - Whether the user's saved `permissions` lists are merged with this file's
-#     or replaced by them is undocumented; if merged, a saved allow rule widens
-#     what the reviewer may run.
+#     or replaced by them is untested; a saved deny rule could then end or
+#     hobble a review.
 #   - Whether a headless run loads the reviewed tree's own `.agents/`
-#     customizations (rules, hooks) is unknown: the CLI asks at startup whether
+#     customizations (rules, hooks) is untested: the CLI asks at startup whether
 #     a folder is trusted, and nothing says what a run with no terminal does
 #     in one nobody trusted.
 #   - The signed-in user's own `~/.gemini` rules reach the reviewer.
@@ -383,7 +391,7 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,372p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,380p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
@@ -1839,18 +1847,7 @@ agy_write_settings() { # <file>
       "execute_url(*)"
     ],
     "allow": [
-      "command(git diff)",
-      "command(git show)",
-      "command(git log)",
-      "command(git status)",
-      "command(git blame)",
-      "command(git ls-files)",
-      "command(git rev-parse)",
-      "command(git merge-base)",
-      "command(git cat-file)",
-      "command(git --no-pager diff)",
-      "command(git --no-pager show)",
-      "command(git --no-pager log)"
+      "command(*)"
     ]
   }
 }
@@ -2024,6 +2021,13 @@ extract_final_message() {
 		jq -r '.response // ""' "$out"
 		;;
 	esac
+}
+
+# The actions an agy run was refused for want of an approval, as its JSON
+# envelope names them (`denied_actions`), joined for a reason line. Empty when
+# the envelope names none or cannot be read.
+agy_denied_actions() { # <stdout file>
+	jq -r '[.denied_actions[]? | (.display_name // .action // empty)] | unique | join(", ")' "$1" 2>/dev/null || true
 }
 
 # Normalize a peer's final message to pass | issues | none. The runner parses a
@@ -2640,6 +2644,18 @@ run_attempt() {
 			ATT_EMPTY_AFTER_PROGRESS=1
 			ATT_REASON="provider streamed progress, then exited 0 with an empty final message"
 			write_meta "$dir" "$attempt_no" "forfeited-empty-after-progress"
+			return 0
+		fi
+		# agy ends a headless run the moment a tool needs an approval nobody is
+		# there to give: exit 0, `status: SUCCESS`, an empty `response`, and the
+		# refused action named in `denied_actions`. That is this helper's own
+		# settings file turning a command away, not a provider that answered
+		# nothing, so it gets a reason of its own.
+		local agy_denied=""
+		if [ "$PROVIDER" = agy ]; then agy_denied="$(agy_denied_actions "$out")"; fi
+		if [ -n "$agy_denied" ]; then
+			ATT_REASON="agy stopped at an action its review settings do not allow and a headless run cannot ask about ($agy_denied); the review was not written"
+			write_meta "$dir" "$attempt_no" "forfeited-denied-action"
 			return 0
 		fi
 		ATT_REASON="provider exited 0 with an empty final message"

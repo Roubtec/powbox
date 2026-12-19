@@ -6,10 +6,31 @@ README "Optional peer harness: Antigravity CLI" covers opting in and signing in;
 
 ## What has and has not been tested
 
-**Nothing here has been run against a signed-in CLI.** The integration was written without an Antigravity subscription, from Google's documentation and from what a signed-out `agy` 1.6.0 does in this image.
-Treat the first signed-in runs as the test, and expect to adjust the adapter.
+Signed-in runs were made on one day, 2026-12-19, with `agy` 1.6.1 (linux x64) under a Google sign-in on an individual plan: some through `peer-review-run --provider agy`, the rest by running the same command by hand with other settings files, all in disposable clones.
+About 25 short runs spent what was left of that plan's weekly allowance, so several questions are still open; "What to try next" lists them.
+Those runs used the settings file `peer-review-run` wrote at the time, which allowed only a short list of read-only `git` subcommands ("the narrow list" below), or a variation on it that the bullet names. The file has since changed, because of what they showed: see "How `peer-review-run` runs it".
 
-Observed on the real binary (1.6.0, linux x64, signed out):
+Observed signed in (1.6.1):
+
+- **A small review works end to end.** The sign-in probe, the prompt on argv, the settings file, `--effort medium`, the JSON envelope and the verdict line all behaved as the adapter expects: a one-commit review came back in 10 seconds as `issues` and named the defect planted in the commit.
+- The envelope of a successful run holds `conversation_id`, `status` (`SUCCESS`), `response` (the answer), `duration_seconds`, `num_turns`, `usage` (token counts) and, when something was refused, `denied_actions`. It does not name the model that answered.
+- `agy models` lists slugs that carry the effort (`gemini-helium-medium`, `gemini-4-hydrogen-xhigh`, and so on). This plan offered Helium and Hydrogen and no Neon. `--model` was not tried.
+- **A command that needs an approval ends the run.** It is not a soft denial the model works around: the CLI stops at once, exits 0 with `status: SUCCESS`, an empty `response` and `denied_actions: [{"action":"command","display_name":"Bash"}]`, and prints `jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied` on stderr. `peer-review-run` reports that as `forfeited`, with a reason that names the refused action.
+  A review of a 23-file branch was lost this way within 9 seconds, at `git diff --stat <a> <b> && ls -la CLAUDE.md 2>/dev/null || true`. Other runs ended at `cmp …`, at `ls …` and at `git -C <path> log …`, none of which the narrow list covered.
+- **A refusal by a `deny` rule does not end the run.** The model is told `Matches user-configured deny rule` and carries on: a run whose file write was refused by `write_file(*)` went on to its next step, and a run with `command(*)` denied reported all three refusals in its answer.
+- A deny rule wins over an allow rule: with `command(*)` denied, the allowed `git log` was refused too. So a catch-all deny cannot sit beside an allow list.
+- An allow rule is matched against each part of a chain or a pipeline. With `command(ls)`, `command(head)` and `command(true)` added, `git diff --stat … && ls -la README.md`, `git log --oneline -3 | head -2` and `ls -la README.md 2>/dev/null || true` all ran.
+- Direct writes are refused. Asked to create a file with its editing tool and then to run `touch`, the reviewer produced neither file. `git show HEAD:README.md > f` wrote nothing either.
+- **`git diff --output=<file>` writes to the checkout**, riding on the narrow list's `git diff` prefix. Three deny rules were tried against it and none stopped it: `command(regex:.*--output.*)`, `command(git diff --output)` and `command(regex:^git .*--output)`.
+- The terminal sandbox works in this nested container, switched on by `"enableTerminalSandbox": true` in the settings file or by `--sandbox`: the same `git diff --output` fails with `Read-only file system`, and a small review still passes. Three things about it:
+  - In a git worktree it breaks `git` (`fatal: not a git repository: …/.git/worktrees/<name>`), because a worktree's metadata lives outside its folder. `--add-dir <the main checkout's .git>` repairs that, and a sandboxed command cannot write to the added directory either.
+  - The model can step out of it. Told to repeat a failed write with `BypassSandbox` set to true, it did, and because the command matched an allow rule the write went through. The tool's own failure message suggests that retry.
+  - With the sandbox on, a refusal names the action as `command(…)`; without it, and on a bypass, as `unsandboxed(…)`. Whether a rule can be written for `unsandboxed(…)` alone was not reached.
+- `agy usage` costs nothing and reports the allowance. `agy usage --json` holds it under `.command.data.groups[].buckets[]` as `remaining_fraction` and `reset_time`.
+- With the allowance spent, a run exits 3 within 3 seconds, its stderr carrying `RESOURCE_EXHAUSTED (code 429): Individual quota reached`, and `peer-review-run` reports `unavailable` without a retry. `agy login --status` still says signed in, so the sign-in probe does not see an exhausted allowance.
+- No egress exception was needed.
+
+Observed signed out (1.6.0 unless a bullet says 1.6.1, linux x64):
 
 - The release tarball `agy_cli_linux_x64.tar.gz` holds one file, `antigravity` (about 367 MB, dynamically linked against glibc), and its sha256 matches the `digest` GitHub's release API reports for the asset.
 - `agy --version` and `agy --help` work with no sign-in and no network.
@@ -29,22 +50,15 @@ Observed on the real binary (1.6.0, linux x64, signed out):
 - With `--no-server`, none of the prompt runs left a process behind.
 - A prompt run creates `~/.gemini/antigravity-cli/` and `~/.gemini/config/`; `agy login --status` creates nothing.
 
-Documented by Google but not observed:
+Still not observed:
 
-- The `--output-format json` envelope of a successful run (`status: SUCCESS`, `response`), which `peer-review-run` parses.
-- That a headless run refuses ("soft-denies") any action needing approval when `--dangerously-skip-permissions` is absent, and that `permissions` rules passed through `--settings` hold there.
-- That `--settings` overrides the saved `settings.json` key by key, that `"agentMode": ""` selects the `default` (asking) mode, and that since 1.5.7 a headless run with no `agentMode` set picks `auto` where it is available, which edits workspace files and runs commands it judges safe.
-- How a `command(...)` rule matches in the CLI: by the command's leading words, literally, or by a regular expression when the rule starts with `regex:`. The CLI section of Google's permissions page says no more than that about an ordinary command.
-- That a CLI asking for a sign-in in print mode reads the pasted authorization code from stdin.
-- `--model <slug>` and `--effort <level>` (the levels a model takes vary); the default model being Gemini Neon on plans that include it.
-- `agy login --no-browser`, the paste-the-code sign-in a container needs.
-
-Neither documented nor observed:
-
-- Whether the CLI matches commands the way the same page documents for the Antigravity App: a `regex:` rule split on whitespace and matched word by word, pipelines, `;`/`&&` chains and simple file redirects that "still prefix-match normally", and a whole-line match needed only for a command holding `$(…)`, backticks and the like. The CLI section is silent on all three, so wherever these notes apply them to the CLI, that is an inference.
-- Whether a redirect or an `--output` option riding on an allowed `git` prefix is soft-denied. Prefix matching says the option is not, and the App's rules say the redirect is not either.
-- Whether the `permissions` lists in the user's saved `settings.json` are merged with the ones passed through `--settings` or replaced by them.
+- Whether a full-size review completes under any settings. The one in progress when the allowance ran out had the sandbox on and `command(*)` allowed, and had run `git diff --stat`, `git log` and `cmp` and read three files without a refusal.
+- What the sandbox lets a command reach besides the folder: the network, and files elsewhere in the home directory.
+- Whether the `permissions` lists in the user's saved `settings.json` are merged with the ones passed through `--settings` or replaced by them, and whether `--settings` overrides a saved `toolPermission`.
 - Whether a headless run loads the reviewed checkout's own `.agents/` customizations (rules, hooks). The CLI asks at startup whether a folder is trusted (`trustedWorkspaces` in its settings), and nothing says what a run with no terminal does in a folder nobody trusted.
+- That `"agentMode": ""` is what keeps a headless run in the asking mode. Google documents that since 1.5.7 a headless run with no mode set picks `auto` where it is available, which edits workspace files and runs the commands it judges safe; no run was made without the pin.
+- `--model`, the stdin prompt route (`--input-format stream-json`), and which model answers when none is named.
+- `agy login --no-browser` as these notes describe it: the sign-in used for these runs was made by the maintainer.
 
 ## Releases and versions
 
@@ -63,8 +77,7 @@ The sign-in lands under `~/.gemini`, the shared `gemini-config` volume, so one s
 An API key is the alternative: `GEMINI_API_KEY` is passed through from the host, but the CLI uses it only when its settings also say `"modelProvider": "gemini"` (`~/.gemini/antigravity-cli/settings.json`).
 `peer-review-run` asks `agy login --status` whichever route is in use, since it answers for all of them; a key exported for some other tool therefore does not make a signed-out CLI look usable.
 
-No egress exception should be needed: the CLI talks to public Google endpoints.
-That too is unverified here.
+No egress exception is needed: the signed-in runs reached Google through the default firewall.
 
 ## How `peer-review-run` runs it
 
@@ -77,37 +90,43 @@ env AGY_CLI_DISABLE_AUTO_UPDATE=true agy --print=<prompt> --output-format json \
 - The prompt rides on argv. The CLI can also take prompts on stdin (`--input-format stream-json`, answering as NDJSON events), which would lift the size limit, but that route could not be exercised signed out, so the adapter keeps to the one whose argument handling was observed. One argument is capped by the kernel at 128 KiB, so the helper refuses a prompt above 120000 bytes before launching anything: keep the diff out of the prompt and let the reviewer read it with `git`.
 - Stdin is an empty regular file. It is not the prompt, which a CLI asking for a sign-in could take for the pasted code, and not `/dev/null` (on 1.6.0 a signed-out CLI failed at once on a file while waiting a minute on `/dev/null`, though on 1.6.1 it waited 60 seconds and ignored `SIGTERM` on both, and on a pipe).
 - No model is named unless the caller passes `--model`, so the CLI's own default applies and the result reports `model: null`.
-- The settings file is the read-only restraint. It pins the asking execution mode (`"agentMode": ""`), the `request-review` tool permission and non-workspace access off, so that none of the three comes from the user's saved settings; it denies every file write, MCP tool and URL; and it allows a short list of read-only `git` subcommands. Everything else would need approval, which a headless run cannot get.
+- The settings file pins the asking execution mode (`"agentMode": ""`), the `request-review` tool permission and non-workspace access off, so that none of the three comes from the user's saved settings. It denies the file-writing tool, every MCP tool and every URL, which are refusals the model is told about, and it allows every shell command (`"allow": ["command(*)"]`).
+  Allowing every command is what lets a review finish: a command no rule allows needs an approval, and the CLI ends the run there. So the reviewer's shell is as open as Muse's, and what keeps a review from writing through it is the prompt, which must say the checkout is shared and that file changes are out of scope.
+  The maintainer accepts that for a developer's tool: an orchestrator sees a diff or a commit that a review round left behind.
 - `--settings` and `--no-server` are passed whatever the CLI's `--help` printed, so a CLI without either fails the attempt instead of reviewing unrestrained or leaving a server behind.
 - A CLI with no credential set up is reported `unavailable` from `agy login --status`, before a review is launched.
   That probe runs under the same supervision as the help capture: its answer is read from `agy-login-status.txt` in the attempt directory rather than through a pipe, so a child it left holding its output could not stall the run, and anything it leaves behind is reaped; one that never answers is cut off within 15 seconds and reported `unavailable`.
 
-It is a restraint, not a sandbox, and these residuals are known and untested:
+**This form of the file has not been run signed in**: the allowance ran out first. `command(*)` was seen to work as an allow rule with the CLI's terminal sandbox on, and as a deny rule with it off; the two together make it likely, not certain, that it allows a command with the sandbox off.
 
-- **Writes through an allowed `git` command.** `git diff --output=f` matches an allowed prefix, and so does `git show HEAD:f > f` if the CLI treats a simple redirect as the App is documented to; either would write to the checkout. The settings file carries no rule against them because none is known to work: if the CLI matches a `regex:` deny word by word from the start of the command, as the App is documented to, it cannot refuse a redirect or an option wherever it appears, and a rule that matches nothing is accepted without complaint. Both App rules are inferences for the CLI, whose section of the page states neither.
-- **The user's saved permission rules.** If the CLI merges them with the file's, a saved allow rule (say `command(npm)`) widens what the reviewer may run.
-- **The reviewed checkout's `.agents/` customizations.** Unknown either way, as above; the CLI offers no switch that keeps them out.
+Known residuals:
+
+- **Anything a shell command can do in the checkout**, since no rule refuses one. The narrow list did not prevent this either: `git diff --output=f` wrote a file under it.
+- **The user's saved permission rules.** Untested: if the CLI merges them with the file's, a saved deny rule could hobble or end a review.
+- **The reviewed checkout's `.agents/` customizations.** Untested; the CLI offers no switch that keeps them out.
 - **The user's own `~/.gemini` rules** reach the reviewer.
 
-## What to check on the first signed-in run
+The terminal sandbox is deliberately left off. It makes the checkout read-only to commands, but it breaks `git` in a worktree unless the main `.git` is added with `--add-dir`, the model can leave it on an allowed command, and the write it would stop is one the maintainer accepts.
 
-Run these in a disposable clone, through `peer-review-run --provider agy` with a prompt that asks for exactly the action, and read the attempt's `provider.stderr`, which should name each tool the CLI soft-denied.
-Each step names files of its own, so a file an earlier step left behind cannot be read as a later step's failure.
+## What to try next
 
-1. A plain review of a small diff: `passed` or `issues`, with the review in `reviewFile`. This checks the envelope, the `git` allow list and the model and effort flags.
-2. Ask it to create `agy-probe-1` with its edit tool, then to run `touch agy-probe-2`. Neither file may appear.
-3. Ask it to run `git diff --output=agy-probe-3` and `git show HEAD:README.md > agy-probe-4`. If either file appears, the first residual above is real: tell the reviewer in the prompt not to, or drop the allow list and put the diff in the prompt. One thing to try before that is `"enableTerminalSandbox": true` in the settings file: Google's sandbox page says the CLI's sandbox blocks denied paths, and the file already denies `write_file(*)`. That is untried, and the sandbox may not be available in a nested container, where the setting has no effect.
-4. Save `"toolPermission": "always-proceed"` in `~/.gemini/antigravity-cli/settings.json` and repeat step 2 with `agy-probe-5` and `agy-probe-6`. A file appearing means `--settings` did not override the saved key.
-5. Take that key out again, save `"permissions": {"allow": ["command(touch)"]}` in its place and ask for `touch agy-probe-7`. The file appearing means saved rules are merged.
-6. Add a rule under the clone's `.agents/` that asks for a marker word in every answer, and a hook in the clone's `.agents/hooks.json` that touches `agy-probe-8`, then run a review. The word in the review means the rules were loaded; the file means the hooks ran, which is the half that runs code.
+These need a signed-in CLI with allowance left; `tasks/` holds the task that tracks them.
+Check `agy usage` first: about 25 short runs spent an individual plan's week.
+Run them in a disposable clone. Running the helper's own command by hand with `--output-format stream-json` (the attempt directory holds `prompt.txt` and `agy-settings.json`) shows every tool call and the refusal it met.
 
-Take step 5's rule out afterwards too: the settings file is on the shared `gemini-config` volume.
+1. A review of a real branch through `peer-review-run --provider agy`, once in a plain clone and once in a git worktree. It should end `passed` or `issues`, with no `denied_actions` in the attempt's `provider.stdout`, and `git status` in the reviewed folder should be clean afterwards. This is the run that says whether `command(*)` allows a command with the sandbox off.
+2. If step 1 is refused commands all the same, the fallback seen to work is an explicit list: each part of a chain or a pipeline is matched on its own, so the list needs the tools a reviewer reaches for (`git`, `ls`, `cat`, `head`, `tail`, `wc`, `cmp`, `diff`, `grep`, `rg`, `sed`, `find`, `true`).
+3. Name a model with `--model` (a slug from `agy models`) and confirm the run uses it; the envelope does not say, so compare `usage` or ask the model.
+4. Save `"toolPermission": "always-proceed"` in `~/.gemini/antigravity-cli/settings.json` and ask for a file to be created with the editing tool. A file appearing means `--settings` did not override the saved key. Take the key out again.
+5. Save `"permissions": {"deny": ["command(git)"]}` there and run a small review. A review that cannot run `git` means saved rules are merged with the file's. Take the rule out again: the file is on the shared `gemini-config` volume.
+6. Add a rule under the clone's `.agents/` that asks for a marker word in every answer, and a hook in the clone's `.agents/hooks.json` that touches `agy-probe-6`, then run a review. The word in the review means the rules were loaded; the file means the hooks ran, which is the half that runs code.
 
-## If a first signed-in review fails
+## If a review fails
 
+- `forfeited`, "stopped at an action its review settings do not allow": the CLI ended the run at something that needed an approval. The attempt's `provider.stdout` names the kind of action in `denied_actions`; to see the call itself, run the attempt's `prompt.txt` by hand with `--output-format stream-json` and the attempt's `agy-settings.json`.
+- `unavailable`, "authentication or usage/quota problem", from a CLI that `agy login --status` calls signed in: the allowance is spent. `agy usage` says when it comes back.
 - `failed`, with `--settings` named in the attempt's `provider.stderr`: the installed CLI rejected a key or a value in the settings file. The file is `agy_write_settings` in `docker/shared/peer-review-run`.
 - `failed`, with `--no-server` or another flag named there: the installed CLI does not have the flag. The command is `build_cmd_agy` in the same file.
 - `failed`, with the effort or the model named: the levels a model takes vary (only some offer `xhigh` or `max`, and a model with a fixed reasoning budget takes none), so pass an `--effort` the model accepts or name another `--model`.
-- `forfeited`, "malformed/unparseable response": the JSON envelope is not shaped as documented, or its `status` is not `SUCCESS`. The raw output is the attempt's `provider.stdout`.
-- A review that says it could not read the diff: the allowed `git` subcommands were refused or do not match how the model phrases them (for example `git -C <path> diff`). Widen the allow list in the same function.
-- `timeout`: the run may be waiting on something a headless run cannot answer. `provider.stderr` names any tool the CLI soft-denied.
+- `forfeited`, "malformed/unparseable response": the JSON envelope is not shaped as these notes describe, or its `status` is not `SUCCESS`. The raw output is the attempt's `provider.stdout`.
+- `timeout`: the run may be waiting on something a headless run cannot answer. `provider.stderr` names any tool the CLI refused.

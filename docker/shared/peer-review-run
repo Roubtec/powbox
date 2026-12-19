@@ -1824,9 +1824,11 @@ build_cmd_muse() {
 # The remaining flags are added only where the installed CLI advertises them:
 #   --disable-slash-commands   a prompt line starting with `/` is review text,
 #                       not a command or a skill to expand.
-#   --dangerously-skip-permissions   approves whatever no rule in the settings
-#                       file decides. Without it such an action needs an
-#                       approval, and a headless run ends there. This is the
+#   --dangerously-skip-permissions   "Auto-approve all tool permission
+#                       requests", in the CLI's words. Without it an action no
+#                       rule in the settings file decides needs an approval,
+#                       and a headless run ends there. Whether a deny rule
+#                       still refuses under it was not observed. This is the
 #                       maintainer's choice for a developer's tool: a review
 #                       is restrained by its prompt, and an orchestrator sees
 #                       a diff or a commit that a round left behind.

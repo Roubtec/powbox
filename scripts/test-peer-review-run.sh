@@ -4390,7 +4390,7 @@ assert_eq "21a: file writes are denied" "$(jq -r '.permissions.deny | index("wri
 assert_eq "21a: MCP tools and URLs are denied" "$(jq -r '[.permissions.deny[] | select(. == "mcp(*)" or . == "read_url(*)" or . == "execute_url(*)")] | length' "$d/settings-seen.1")" 3
 assert_eq "21a: every shell command is allowed, so none needs the approval that ends a run" "$(jq -c '.permissions.allow' "$d/settings-seen.1")" '["command(*)"]'
 assert_eq "21a: no shell command is denied, since a deny rule outranks the allow" "$(jq -r '[.permissions.deny[] | select(startswith("command(") or startswith("unsandboxed("))] | length' "$d/settings-seen.1")" 0
-assert_eq "21a: the terminal sandbox is pinned off, not inherited" "$(jq -r '.enableTerminalSandbox' "$d/settings-seen.1")" false
+assert_eq "21a: the terminal sandbox is pinned off, not inherited" "$(jq -c '.enableTerminalSandbox' "$d/settings-seen.1")" false
 assert_eq "21a: the asking mode is pinned" "$(jq -r '.agentMode' "$d/settings-seen.1")" ""
 assert_eq "21a: the tool permission is pinned, not inherited" "$(jq -r '.toolPermission' "$d/settings-seen.1")" request-review
 assert_eq "21a: non-workspace access is pinned off" "$(jq -r '.allowNonWorkspaceAccess' "$d/settings-seen.1")" false

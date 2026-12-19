@@ -330,7 +330,7 @@
 # mode and the `request-review` tool permission itself rather than leaving them
 # to the user's saved settings (`--settings` is documented to override a saved
 # key; that was not observed), denies the file-writing tool, every MCP tool and
-# every URL (refusals the model is told about), and allows every shell command.
+# URL tool (refusals the model is told about), and allows every shell command.
 # The last is not generosity: a command no rule allows needs an approval, and
 # the CLI ends the run there, which lost every review of a real branch tried
 # under the narrow `git` allow list this file first carried. So what keeps a
@@ -367,7 +367,7 @@
 # Writing the prompt: assume the reviewer is offline. The codex read-only
 # sandbox has no network, the claude adapter gives the reviewer no shell or web
 # tool, muse runs with its web tools disabled wherever its CLI offers that, and
-# agy is denied every URL,
+# agy is denied its URL tools,
 # so a reviewer told to read a pull request's threads, a CI log or a linked
 # issue cannot be relied on to fetch it. Put whatever the review needs from the
 # network into the prompt file itself. Ask the reviewer to end its answer with a
@@ -2654,7 +2654,7 @@ run_attempt() {
 		# agy ends a headless run the moment a tool needs an approval nobody is
 		# there to give: exit 0, `status: SUCCESS`, an empty `response`, and the
 		# refused action named in `denied_actions`. That is this helper's own
-		# settings file turning a command away, not a provider that answered
+		# settings file turning an action away, not a provider that answered
 		# nothing, so it gets a reason of its own.
 		local agy_denied=""
 		if [ "$PROVIDER" = agy ]; then agy_denied="$(agy_denied_actions "$out")"; fi

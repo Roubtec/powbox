@@ -10,7 +10,8 @@ set -uo pipefail
 # normalization, Codex progress forwarding, timeout/retry policy, process-group
 # reaping, and path containment — in BOTH directions (Claude reviewing, Codex
 # reviewing), not one shared happy path. A fake `muse` covers the optional third
-# reviewer the same way (section 18, at the end).
+# reviewer the same way (section 18), and a fake `agy` the optional Antigravity
+# one (section 21, at the end).
 #
 # Covered:
 #   (1) codex passed + live --json progress forwarded to stderr
@@ -145,6 +146,9 @@ set -uo pipefail
 #       the reply itself, keeps the review as the attempt of record, never
 #       retries, stays inside the budget and the reap gate — and the retry of an
 #       empty final message after streamed (Codex) progress
+#  (21) agy — the optional Antigravity reviewer: the sign-in preflight, the
+#       prompt as one attached argv element, the settings file that restrains
+#       the run, the JSON envelope's status, and the prompt size cap
 #
 # Runs directly against the repo copy of the helper; the smoke test overrides
 # PEER_REVIEW_RUN with the baked /usr/local/bin/peer-review-run to exercise the
@@ -4285,6 +4289,251 @@ assert_eq "20k: empty reply, verdict-less review, restate → passed" "$(jqf "$R
 assert_eq "20k: three attempts" "$(jqf "$RUN_RESULT" .attempts)" 3
 assert_eq "20k: verdictRestated true" "$(jqf "$RUN_RESULT" .verdictRestated)" true
 assert_eq "20k: the review of record is attempt two's" "$(cat "$(jqf "$RUN_RESULT" .reviewFile)")" "Looked at it."
+
+# (21) agy — the optional Antigravity reviewer. A fake `agy` answers `--help`
+# and `login --status`, and for a review records its argv NUL-separated (the
+# prompt is an argument and may hold newlines), a copy of the settings file it
+# was given, the update switch from its environment, and what was on its stdin.
+#   21a  a signed-in review passes; the prompt is ONE argument attached to
+#        --print and nothing is on stdin, the settings file is this attempt's
+#        own and restrains the run without leaning on the user's saved
+#        settings, no model is named, and the envelope's `response` is the
+#        review
+#   21b  signed out → unavailable before agy is launched, and not retried
+#   21c  a GEMINI_API_KEY in the environment does not skip the sign-in
+#        preflight: `agy login --status` speaks for that route too
+#   21d  an envelope whose status is not SUCCESS is never a verdict
+#   21e  a prompt above the argv cap fails before anything is launched
+#   21f  an explicit --model is passed and reported
+#   21g  the settings file and --no-server do not depend on the help probe;
+#        the optional flags do, and effort is reported null when it could not
+#        be applied
+#   21h  agy's own sign-in wording on a failed run is unavailable, not failed
+#   21i  an issues verdict is reported as issues
+#   21j  that sign-in wording is matched for agy alone: on a failed muse run it
+#        stays `failed`
+#   21k  the sign-in probe can neither hang nor leak, like the help probe in
+#        (13): a child of `login --status` that inherits its stdout delays
+#        nothing and is reaped by the helper, on a signed-in answer
+#   21l  and on a signed-out one, whose reason is still read
+#   21m  a `login --status` that never answers is cut off inside the probe's
+#        budget, which a --timeout below the probe's 15-second cap shortens,
+#        and is unavailable
+unset GEMINI_API_KEY AGY_ADC_AUTH
+make_agy_fake() { # <case-dir> <body run after the call is recorded>
+	cat >"$1/bin/agy" <<AGYFAKE
+#!/usr/bin/env bash
+if [ "\$1" = --help ]; then
+	printf '%s\n' "\${AGY_HELP:-"--print --output-format --settings --no-server --disable-slash-commands --model --effort --dangerously-skip-permissions"}"
+	exit 0
+fi
+if [ "\$1" = login ] && [ "\$2" = --status ]; then
+	echo x >>"$1/status-calls"
+	if [ -n "\${AGY_STATUS_STRAY:-}" ]; then sleep 60 & echo \$! >"\$AGY_STATUS_STRAY"; fi
+	if [ -e "$1/status-hangs" ]; then sleep 60; fi
+	if [ -e "$1/signed-out" ]; then echo "W0101 a log line that is not the reason"; echo "Error: not signed in; run 'agy login' to sign in"; exit 1; fi
+	exit 0
+fi
+n=\$(cat "$1/calls" 2>/dev/null || echo 0); n=\$((n + 1)); echo "\$n" >"$1/calls"
+printf '%s\0' "\$@" >"$1/argv0.\$n"
+printf '%s' "\${AGY_CLI_DISABLE_AUTO_UPDATE:-unset}" >"$1/update-env.\$n"
+cat >"$1/stdin-seen.\$n"
+prev=""; for a in "\$@"; do [ "\$prev" = --settings ] && cp "\$a" "$1/settings-seen.\$n"; prev="\$a"; done
+envelope() { jq -cn --arg s "\$1" --arg r "\$2" '{conversation_id: "c1", status: \$s, response: \$r, num_turns: 1}'; }
+$2
+AGYFAKE
+	chmod +x "$1/bin/agy"
+}
+# agy_args <case-dir> <n> — the recorded argv of call n, one argument per line
+# with any newline inside an argument shown as a space.
+agy_args() { tr '\n\0' ' \n' <"$1/argv0.$2"; }
+# shellcheck disable=SC2016 # expanded by the fake, not here
+AGY_PASS='envelope SUCCESS "$(printf "Looks fine.\n\nVERDICT: PASS\n")"; exit 0'
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+# shellcheck disable=SC2016 # literal prompt text: it must reach agy unexpanded
+printf -- '--force is not a flag here.\nSecond line with $(touch %s/pwned) and `backticks`.\nEnd with a VERDICT line.\n' "$d" >"$d/prompt.txt"
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy) --effort medium
+assert_eq "21a: agy passed" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_eq "21a: provider agy" "$(jqf "$RUN_RESULT" .provider)" agy
+assert_eq "21a: one attempt" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "21a: no model is named, so none is reported" "$(jqf "$RUN_RESULT" .model)" null
+assert_eq "21a: effort reported" "$(jqf "$RUN_RESULT" .effort)" medium
+assert_eq "21a: buffered" "$(jqf "$RUN_RESULT" .liveProgress)" false
+assert_eq "21a: the envelope's response is the review" "$(cat "$(jqf "$RUN_RESULT" .reviewFile)")" "$(printf 'Looks fine.\n\nVERDICT: PASS')"
+assert_eq "21a: the sign-in was asked for once" "$(wc -l <"$d/status-calls" | tr -d ' ')" 1
+assert_eq "21a: the prompt is the first argument, attached to --print, byte for byte" "$(head -z -n 1 "$d/argv0.1" | tr -d '\0')" "--print=$(cat "$d/prompt.txt")"
+assert_absent "21a: nothing in the prompt was run by a shell" "$d/pwned"
+assert_eq "21a: stdin is empty, not the prompt" "$(wc -c <"$d/stdin-seen.1" | tr -d ' ')" 0
+assert_eq "21a: stdin is a regular file, not /dev/null" "$(find "$d/artifacts" -name agy-stdin -type f | wc -l | tr -d ' ')" 1
+agy_argv="$(agy_args "$d" 1)"
+assert_contains "21a: json envelope asked for" "$agy_argv" "--output-format
+json"
+assert_contains "21a: no shared background server" "$agy_argv" "--no-server"
+assert_contains "21a: slash commands off" "$agy_argv" "--disable-slash-commands"
+assert_contains "21a: effort on argv" "$agy_argv" "--effort
+medium"
+assert_not_contains "21a: no model on argv" "$agy_argv" "--model"
+assert_not_contains "21a: permissions are never skipped" "$agy_argv" "--dangerously-skip-permissions"
+assert_eq "21a: self-update is off for the run" "$(cat "$d/update-env.1")" true
+assert_eq "21a: the settings file is valid JSON" "$(jq -e . "$d/settings-seen.1" >/dev/null 2>&1 && echo ok)" ok
+assert_eq "21a: the settings file sits in this run's artifact tree" "$(tr '\0' '\n' <"$d/argv0.1" | grep -A1 -x -- --settings | tail -1 | grep -c "^$d/artifacts/")" 1
+assert_eq "21a: file writes are denied" "$(jq -r '.permissions.deny | index("write_file(*)") != null' "$d/settings-seen.1")" true
+assert_eq "21a: MCP tools and URLs are denied" "$(jq -r '[.permissions.deny[] | select(. == "mcp(*)" or . == "read_url(*)" or . == "execute_url(*)")] | length' "$d/settings-seen.1")" 3
+assert_eq "21a: only git subcommands are allowed" "$(jq -r '[.permissions.allow[] | select(startswith("command(git ") | not)] | length' "$d/settings-seen.1")" 0
+assert_eq "21a: nothing is allowed wholesale" "$(jq -r '[.permissions.allow[] | select(test("\\(\\*\\)"))] | length' "$d/settings-seen.1")" 0
+assert_eq "21a: the asking mode is pinned" "$(jq -r '.agentMode' "$d/settings-seen.1")" ""
+assert_eq "21a: the tool permission is pinned, not inherited" "$(jq -r '.toolPermission' "$d/settings-seen.1")" request-review
+assert_eq "21a: non-workspace access is pinned off" "$(jq -r '.allowNonWorkspaceAccess' "$d/settings-seen.1")" false
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+: >"$d/signed-out"
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21b: signed out is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21b: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "21b: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
+assert_contains "21b: the reason carries agy's own message" "$(jqf "$RUN_RESULT" .reason)" "not signed in; run 'agy login'"
+assert_not_contains "21b: the reason is agy's Error line, not a log line before it" "$(jqf "$RUN_RESULT" .reason)" "a log line"
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+: >"$d/signed-out"
+export GEMINI_API_KEY=test-key
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+unset GEMINI_API_KEY
+assert_eq "21c: an API key in the environment does not stand in for the sign-in check" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21c: agy is asked, once" "$(wc -l <"$d/status-calls" | tr -d ' ')" 1
+assert_eq "21c: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_agy_fake "$d" 'envelope ERROR "$(printf "VERDICT: PASS\n")"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21d: an ERROR envelope is never a pass" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "21d: no verdict is read from it" "$(jqf "$RUN_RESULT" .verdict)" none
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+head -c 120001 /dev/zero | tr '\0' 'x' >"$d/prompt.txt"
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21e: an oversized prompt fails" "$(jqf "$RUN_RESULT" .outcome)" failed
+assert_eq "21e: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "21e: agy is never launched" "$([ -e "$d/calls" ] && echo launched || echo none)" none
+assert_contains "21e: the reason gives the size" "$(jqf "$RUN_RESULT" .reason)" "120001 bytes"
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy) --model gemini-4-neon-medium
+assert_eq "21f: the named model is reported" "$(jqf "$RUN_RESULT" .model)" gemini-4-neon-medium
+assert_contains "21f: the named model is on argv" "$(agy_args "$d" 1)" "--model
+gemini-4-neon-medium"
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+export AGY_HELP=" "
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+unset AGY_HELP
+agy_argv="$(agy_args "$d" 1)"
+assert_eq "21g: a silent help probe still reviews" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_contains "21g: the settings file is passed without the probe's say-so" "$agy_argv" "--settings"
+assert_contains "21g: nor is --no-server left to the probe" "$agy_argv" "--no-server"
+assert_not_contains "21g: an unadvertised flag is not passed" "$agy_argv" "--disable-slash-commands"
+assert_not_contains "21g: nor an unadvertised effort" "$agy_argv" "--effort"
+assert_eq "21g: effort is reported as not applied" "$(jqf "$RUN_RESULT" .effort)" null
+
+d="$(new_case)"
+make_agy_fake "$d" 'echo "Authentication required. Please visit the URL to log in:" >&2; echo "error: authentication failed or timed out" >&2; exit 1'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21h: a lapsed sign-in is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21h: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_agy_fake "$d" 'envelope SUCCESS "$(printf "VERDICT: ISSUES\n- a.py:1 - minor - x\n")"; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21i: issues" "$(jqf "$RUN_RESULT" .outcome)" issues
+
+d="$(new_case)"
+make_muse_fake "$d" 'echo "error: authentication failed or timed out" >&2; exit 1'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" muse)
+assert_eq "21j: muse is untouched by the agy sign-in wording rule" "$(jqf "$RUN_RESULT" .outcome)" failed
+
+# assert_stray_reaped <label> <pid-file> — the helper itself must have killed
+# the stray before it returned; the test only observes, and cleans up on failure.
+assert_stray_reaped() {
+	local stray
+	stray="$(cat "$2" 2>/dev/null || echo)"
+	checks=$((checks + 1))
+	if [ -z "$stray" ] || still_live "$stray"; then
+		fails=$((fails + 1))
+		printf 'FAIL [%s]: pid %s still alive (or unrecorded) after the run\n' "$1" "${stray:-<none>}" >&2
+		[ -n "$stray" ] && kill -9 "$stray" 2>/dev/null
+	fi
+}
+# assert_prompt <label> <seconds taken> [<limit>] — the run ended inside
+# <limit> seconds (default 30: it did not wait out the stray's or the hung
+# command's 60).
+assert_prompt() {
+	checks=$((checks + 1))
+	if [ "$2" -ge "${3:-30}" ]; then
+		fails=$((fails + 1))
+		printf 'FAIL [%s]: run took %ss\n' "$1" "$2" >&2
+	fi
+}
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+export AGY_STATUS_STRAY="$d/status-stray.pid"
+t0=$(date +%s)
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+t1=$(date +%s)
+assert_eq "21k: a signed-in run still passes with a stray sign-in probe child" "$(jqf "$RUN_RESULT" .outcome)" passed
+assert_prompt "21k: the sign-in capture must not hang on the stray child" "$((t1 - t0))"
+assert_stray_reaped "21k: helper reaps the sign-in probe stray" "$AGY_STATUS_STRAY"
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+: >"$d/signed-out"
+export AGY_STATUS_STRAY="$d/status-stray.pid"
+t0=$(date +%s)
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+t1=$(date +%s)
+assert_eq "21l: signed out with a stray is still unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_contains "21l: the reason is still agy's own message" "$(jqf "$RUN_RESULT" .reason)" "not signed in; run 'agy login'"
+assert_eq "21l: the answer is kept in the attempt directory" "$(find "$d/artifacts" -name agy-login-status.txt -type f | wc -l | tr -d ' ')" 1
+assert_prompt "21l: the signed-out capture must not hang on the stray child" "$((t1 - t0))"
+assert_stray_reaped "21l: helper reaps the signed-out probe stray" "$AGY_STATUS_STRAY"
+unset AGY_STATUS_STRAY
+
+d="$(new_case)"
+make_agy_fake "$d" "$AGY_PASS"
+: >"$d/status-hangs"
+t0=$(date +%s)
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy 2)
+t1=$(date +%s)
+assert_eq "21m: a sign-in probe that never answers is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21m: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "21m: agy is never launched for the review" "$([ -e "$d/calls" ] && echo launched || echo none)" none
+assert_contains "21m: the reason names the probe" "$(jqf "$RUN_RESULT" .reason)" "agy login --status failed"
+# --timeout 2 has the probe stopped after about a second. One that ignored it
+# and ran to its own 15-second cap would be stopped at 7.5, so the limit sits
+# between the two.
+assert_prompt "21m: the hung probe is cut off inside --timeout, not at the probe's own cap" "$((t1 - t0))" 6
 
 if [ "$fails" -ne 0 ]; then
 	echo "peer-review-run unit test: $fails/$checks checks FAILED." >&2

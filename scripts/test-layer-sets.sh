@@ -1023,6 +1023,56 @@ for driver in "$ROOT_DIR/scripts/build-image.sh" "$ROOT_DIR/scripts/build-image.
 	fi
 done
 
+# agy_resolve_case <label> <flag> <POWBOX_AGY_VERSION> <expected>; the caller
+# prepares $AGY_STATE.
+agy_resolve_case() {
+	local label="$1" out ps
+	out="$(lib_sh "$AGY_STATE" resolve_agy_version "$2" "$3")"
+	assert_eq "agy version [$label]" "$out" "$4"
+	if $HAVE_PWSH; then
+		ps="$(lib_ps "$AGY_STATE" "Resolve-AgyVersion -Flag '$2' -Standing '$3'")"
+		assert_eq "agy version [$label]: PowerShell agrees" "$ps" "$out"
+	fi
+}
+
+echo "Test: the build carries a baked Antigravity CLI forward when nothing else decides"
+AGY_STATE="$(new_state)"
+agy_resolve_case "no image, nothing asked" "" "" none
+agy_resolve_case "no image, the variable asks" "" latest latest
+mkimage "$AGY_STATE" "$AGENT" powbox.agy.version=1.6.0 powbox.muse.version=1.4.18-R8587.1
+# No update check tracks agy, so this carry-forward is the only thing that
+# keeps it across an agent-update.
+agy_resolve_case "baked release carried forward" "" "" 1.6.0
+agy_resolve_case "the flag wins over the baked release" 1.6.1 "" 1.6.1
+agy_resolve_case "the variable wins over the baked release" "" latest latest
+agy_resolve_case "the flag wins over the variable" none latest none
+mkimage "$AGY_STATE" "$AGENT" powbox.agy.version=none
+agy_resolve_case "an image built without agy stays without" "" "" none
+mkimage "$AGY_STATE" "$AGENT" powbox.muse.version=1.4.18-R8587.1
+agy_resolve_case "an image predating the label stays without, whatever its Muse" "" "" none
+if ! $HAVE_PWSH; then
+	skipped "agy version PowerShell parity (pwsh not installed)"
+fi
+for driver in "$ROOT_DIR/scripts/build-image.sh" "$ROOT_DIR/scripts/build-image.ps1"; do
+	# shellcheck disable=SC2016 # a literal pattern
+	if grep -qE 'resolve_agy_version "\$AGY_FLAG"|Resolve-AgyVersion -Flag \$agyFlag' "$driver"; then
+		ok "$(basename "$driver"): resolves AGY_VERSION through the library"
+	else
+		ko "$(basename "$driver"): resolves AGY_VERSION through the library"
+	fi
+	# shellcheck disable=SC2016 # a literal pattern
+	if grep -qE '^[[:space:]]*AGY_VERSION="\$AGY_VERSION"|AGY_VERSION[[:space:]]+= \$AgyVersion' "$driver"; then
+		ok "$(basename "$driver"): hands AGY_VERSION to the bake"
+	else
+		ko "$(basename "$driver"): hands AGY_VERSION to the bake"
+	fi
+done
+if grep -q 'AGY_VERSION = AGY_VERSION' "$ROOT_DIR/docker-bake.hcl"; then
+	ok "docker-bake.hcl: the agent target takes AGY_VERSION"
+else
+	ko "docker-bake.hcl: the agent target takes AGY_VERSION"
+fi
+
 # The agent target used to stamp HEAD for any `all` or --pull run; those now
 # fall through to the parent comparison, which runs after the parent exists.
 for driver in "$ROOT_DIR/scripts/build-image.sh" "$ROOT_DIR/scripts/build-image.ps1"; do
@@ -1390,6 +1440,17 @@ if $HAVE_PWSH; then
 		powbox.muse.version=1.4.18-R8587.1
 	assert_contains "agent-image-info: PowerShell muse row when baked" \
 		"$(with_fakes "$INFO_STATE" pwsh -NoProfile -Command ". '$ROOT_DIR/shell/powbox.ps1'; agent-image-info" 2>&1)" "muse:         1.4.18-R8587.1  (optional harness)"
+fi
+assert_not_contains "agent-image-info: no agy row without the label" \
+	"$(with_fakes "$INFO_STATE" bash -c '. "$0"; agent-image-info' "$ROOT_DIR/shell/powbox.sh" 2>&1)" "agy:"
+mkimage "$INFO_STATE" "$AGENT" powbox.commit.base=c0 powbox.commit.codex=c1 powbox.commit.claude=c2 powbox.codex.version=0.50.0 powbox.claude.version=2.0.0 \
+	powbox.agy.version=1.6.0
+info_out="$(with_fakes "$INFO_STATE" bash -c '. "$0"; agent-image-info' "$ROOT_DIR/shell/powbox.sh" 2>&1)"
+assert_contains "agent-image-info: agy row when baked" "$info_out" "agy:          1.6.0  (optional peer)"
+assert_not_contains "agent-image-info: an agy row does not bring a muse row" "$info_out" "muse:"
+if $HAVE_PWSH; then
+	assert_contains "agent-image-info: PowerShell agy row when baked" \
+		"$(with_fakes "$INFO_STATE" pwsh -NoProfile -Command ". '$ROOT_DIR/shell/powbox.ps1'; agent-image-info" 2>&1)" "agy:          1.6.0  (optional peer)"
 fi
 
 # ---------------------------------------------------------------------------

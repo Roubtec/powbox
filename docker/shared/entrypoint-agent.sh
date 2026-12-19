@@ -24,6 +24,13 @@ ALL_AGENTS="claude codex"
 # as if the agent did not exist.
 OPTIONAL_AGENTS="muse"
 
+# Agents that are also opt-in build inputs but can only be CALLED, never
+# launched (the Antigravity CLI: AGY_VERSION). Where the binary is on PATH such
+# an agent is listed among the peers in every instruction file and nothing
+# else: it has no setup hook and no seed directory, and it is not a valid
+# PRIMARY_AGENT, because no launcher starts it.
+PEER_ONLY_AGENTS="agy"
+
 # The agents this image can actually run.
 ACTIVE_AGENTS="$ALL_AGENTS"
 for agent in $OPTIONAL_AGENTS; do
@@ -32,13 +39,29 @@ for agent in $OPTIONAL_AGENTS; do
 	fi
 done
 
+# The agents this image can call as a peer: the ones it can run, then the
+# peer-only ones it carries.
+PEER_AGENTS="$ACTIVE_AGENTS"
+for agent in $PEER_ONLY_AGENTS; do
+	if command -v "$agent" >/dev/null 2>&1; then
+		PEER_AGENTS="$PEER_AGENTS $agent"
+	fi
+done
+
 PRIMARY_AGENT="${PRIMARY_AGENT:-claude}"
 case " $ACTIVE_AGENTS " in
 *" $PRIMARY_AGENT "*) ;;
 *)
-	case " $OPTIONAL_AGENTS " in
+	case " $OPTIONAL_AGENTS $PEER_ONLY_AGENTS " in
 	*" $PRIMARY_AGENT "*)
-		echo "entrypoint-agent: PRIMARY_AGENT '$PRIMARY_AGENT' is not baked into this image; falling back to claude." >&2
+		case " $PEER_AGENTS " in
+		*" $PRIMARY_AGENT "*)
+			echo "entrypoint-agent: PRIMARY_AGENT '$PRIMARY_AGENT' can be called as a peer but not launched; falling back to claude." >&2
+			;;
+		*)
+			echo "entrypoint-agent: PRIMARY_AGENT '$PRIMARY_AGENT' is not baked into this image; falling back to claude." >&2
+			;;
+		esac
 		;;
 	*)
 		echo "entrypoint-agent: unknown PRIMARY_AGENT '$PRIMARY_AGENT'; falling back to claude." >&2
@@ -98,6 +121,20 @@ agent_env() {
 		# shellcheck disable=SC2016
 		AGENT_ONESHOT='One-shot: `muse exec --prompt-file <file> --disable-write --no-foreign-personal-context < /dev/null` prints only the final answer on stdout. `--disable-write` withholds the file-writing tools and tells the model the session is read-only, while the shell stays available for `git show` and the like — without it a headless run writes to the checkout unprompted. It is an instruction, not an enforced sandbox, so a prompt should still say the checkout is shared with other agents and that builds, tests and file changes are out of scope. `--no-foreign-personal-context` stops it loading your own personal rules and skills. Preflight with `muse usage` (non-zero exit = not logged in; otherwise it prints the plan tier and remaining allowance), but a successful `muse usage` does not prove models are served: a run that reports `model catalog has no visible models` means this login gets no models from this network, so treat Muse as unavailable and do not retry with another model. Contributor mode follows the saved Muse setting; pass `--contributor-mode on|off` only when the user asked for a per-run override.'
 		;;
+	agy)
+		# Peer-only: no hook and no seed directory. ~/.gemini is the
+		# gemini-config volume's mount point (compose.agent.yml).
+		AGENT_CONFIG_DIR="/home/node/.gemini"
+		AGENT_SETUP_HOOK=""
+		AGENT_SEED_DIR=""
+		AGENT_NAME="Antigravity"
+		AGENT_BINARY="agy"
+		AGENT_AUTONOMY_FLAG="--dangerously-skip-permissions"
+		AGENT_INSTRUCTION_FILE="AGENTS.md"
+		AGENT_LABEL="Antigravity CLI (Google) — optional; use it only when it is signed in"
+		# shellcheck disable=SC2016
+		AGENT_ONESHOT='One-shot: `agy -p <prompt> --output-format json --no-server < /dev/null` prints one JSON object whose `response` is the answer when its `status` is `SUCCESS` (leave out `--output-format json` for plain text). `-p` takes the prompt as its own value, so keep it well under 128 KB. That raw form is not read-only, with or without `--dangerously-skip-permissions`: Google documents that a headless run with no mode set picks `auto` where it can, which edits workspace files and runs the commands it judges safe, and the flag only adds approval of everything else. For a review, or any other task that must not write, use `peer-review-run --provider agy`, whose settings file is what restrains it. `--model <slug>` / `--effort <level>` pick strength (`agy models` lists the slugs). Preflight with `agy login --status` (non-zero exit = no usable credential), because a signed-out `agy -p` with its stdin on `/dev/null` waits a minute for a sign-in before it fails. Do not run `agy install` or `agy update`. powbox has not yet run this harness signed in, so check its first results with care.'
+		;;
 	*)
 		echo "entrypoint-agent: unknown agent '$1'" >&2
 		return 1
@@ -105,11 +142,11 @@ agent_env() {
 	esac
 }
 
-# Render the Markdown bullet list of peer agents (every agent this image can run
-# except $1) that the instruction template substitutes via ${AGENT_PEERS}.
+# Render the Markdown bullet list of peer agents (every agent this image can
+# call except $1) that the instruction template substitutes via ${AGENT_PEERS}.
 peer_list() {
 	local self="$1" other
-	for other in $ACTIVE_AGENTS; do
+	for other in $PEER_AGENTS; do
 		[ "$other" = "$self" ] && continue
 		(
 			agent_env "$other" || exit 0

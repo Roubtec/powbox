@@ -347,10 +347,10 @@ agent-image-info() {
     fi
     # '|' rather than a tab: IFS whitespace would merge the empty fields an
     # image built without a layer set has.
-    local base codex claude codexver claudever layerset layersdigest layerscommit musever
-    IFS='|' read -r base codex claude codexver claudever layerset layersdigest layerscommit musever < <(
+    local base codex claude codexver claudever layerset layersdigest layerscommit musever agyver
+    IFS='|' read -r base codex claude codexver claudever layerset layersdigest layerscommit musever agyver < <(
         docker image inspect "$img" --format \
-            '{{index .Config.Labels "powbox.commit.base"}}|{{index .Config.Labels "powbox.commit.codex"}}|{{index .Config.Labels "powbox.commit.claude"}}|{{index .Config.Labels "powbox.codex.version"}}|{{index .Config.Labels "powbox.claude.version"}}|{{index .Config.Labels "powbox.layers.set"}}|{{index .Config.Labels "powbox.layers.digest"}}|{{index .Config.Labels "powbox.commit.layers"}}|{{index .Config.Labels "powbox.muse.version"}}'
+            '{{index .Config.Labels "powbox.commit.base"}}|{{index .Config.Labels "powbox.commit.codex"}}|{{index .Config.Labels "powbox.commit.claude"}}|{{index .Config.Labels "powbox.codex.version"}}|{{index .Config.Labels "powbox.claude.version"}}|{{index .Config.Labels "powbox.layers.set"}}|{{index .Config.Labels "powbox.layers.digest"}}|{{index .Config.Labels "powbox.commit.layers"}}|{{index .Config.Labels "powbox.muse.version"}}|{{index .Config.Labels "powbox.agy.version"}}'
     )
     echo "$img — powbox commit that built each layer:"
     printf '  base:         %s\n' "$(_powbox_norm_label "$base")"
@@ -365,6 +365,11 @@ agent-image-info() {
     case "$musever" in
         "" | "<no value>" | none) ;;
         *) printf '  muse:         %s  (optional harness)\n' "$musever" ;;
+    esac
+    # The Antigravity CLI is opt-in the same way, and peer-only.
+    case "$agyver" in
+        "" | "<no value>" | none) ;;
+        *) printf '  agy:          %s  (optional peer)\n' "$agyver" ;;
     esac
     local head
     if head="$(git -C "$POWBOX_ROOT" rev-parse --short HEAD 2>/dev/null)"; then
@@ -701,5 +706,5 @@ agent-list() {
 }
 
 agent-volumes() {
-    docker volume ls --filter "name=claude-config" --filter "name=codex-config" --filter "name=muse-config" --filter "name=agent-" --format $'table {{.Name}}\t{{.Driver}}\t{{.Mountpoint}}'
+    docker volume ls --filter "name=claude-config" --filter "name=codex-config" --filter "name=muse-config" --filter "name=gemini-config" --filter "name=agent-" --format $'table {{.Name}}\t{{.Driver}}\t{{.Mountpoint}}'
 }

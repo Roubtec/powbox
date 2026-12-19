@@ -199,3 +199,24 @@ resolve_muse_version() {
 		esac
 	fi
 }
+
+# Usage: resolve_agy_version <--agy-version value or ""> <POWBOX_AGY_VERSION or "">
+# Print the AGY_VERSION this build bakes: the Antigravity CLI's counterpart of
+# resolve_muse_version, with the same order (flag, standing variable, the
+# powbox.agy.version label of powbox-agent:latest, then `none`) for the same
+# reason. Nothing else tracks the Antigravity release, so the label is the only
+# thing that keeps an opted-in `agy` across a rebuild that does not mention it.
+resolve_agy_version() {
+	local flag="$1" standing="$2" baked
+	if [ -n "$flag" ]; then
+		printf '%s\n' "$flag"
+	elif [ -n "$standing" ]; then
+		printf '%s\n' "$standing"
+	else
+		baked="$(image_label "$POWBOX_AGENT_TAG" 'powbox.agy.version')"
+		case "$baked" in
+		"" | none) printf '%s\n' none ;;
+		*) printf '%s\n' "$baked" ;;
+		esac
+	fi
+}

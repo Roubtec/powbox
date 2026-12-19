@@ -7,6 +7,9 @@ param(
   # Resolve-MuseVersion falls back to POWBOX_MUSE_VERSION, then to what
   # powbox-agent:latest was built with, then to "none" (see build-image.sh).
   [string]$MuseVersion = "",
+  # The Antigravity CLI (agy) is opt-in the same way, through Resolve-AgyVersion
+  # and POWBOX_AGY_VERSION.
+  [string]$AgyVersion = "",
   [switch]$NoCache,
   [switch]$Pull
 )
@@ -21,6 +24,12 @@ try {
   $MuseVersion = Resolve-MuseVersion -Flag $museFlag -Standing $env:POWBOX_MUSE_VERSION
   if (-not $museFlag -and -not $env:POWBOX_MUSE_VERSION -and $MuseVersion -ne 'none' -and ($Target -eq 'agent' -or $Target -eq 'all')) {
     Write-Host "Muse Code: keeping MUSE_VERSION=$MuseVersion from $($script:PowboxAgentTag) (pass -MuseVersion none to drop it)."
+  }
+
+  $agyFlag = $AgyVersion
+  $AgyVersion = Resolve-AgyVersion -Flag $agyFlag -Standing $env:POWBOX_AGY_VERSION
+  if (-not $agyFlag -and -not $env:POWBOX_AGY_VERSION -and $AgyVersion -ne 'none' -and ($Target -eq 'agent' -or $Target -eq 'all')) {
+    Write-Host "Antigravity CLI: keeping AGY_VERSION=$AgyVersion from $($script:PowboxAgentTag) (pass -AgyVersion none to drop it)."
   }
 
   # Upstream base image, parsed from the base Dockerfile's FROM so it never
@@ -254,6 +263,7 @@ No image was built.
       CLAUDE_CODE_VERSION       = $ClaudeVersion
       CODEX_VERSION             = $CodexVersion
       MUSE_VERSION              = $MuseVersion
+      AGY_VERSION               = $AgyVersion
       BASE_SOURCE_IMAGE         = $script:BaseSourceImage
       BASE_SOURCE_DIGEST        = $script:BaseSourceDigest
       POWBOX_BASE_RECIPE_DIGEST = $script:PowboxBaseRecipeDigest

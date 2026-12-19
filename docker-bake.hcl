@@ -17,6 +17,10 @@ variable "MUSE_VERSION" {
   default = "none"
 }
 
+variable "AGY_VERSION" {
+  default = "none"
+}
+
 variable "BASE_SOURCE_IMAGE" {
   default = "node:24-trixie-slim"
 }
@@ -128,6 +132,7 @@ target "agent" {
     CLAUDE_CODE_VERSION = CLAUDE_CODE_VERSION
     CODEX_VERSION = CODEX_VERSION
     MUSE_VERSION = MUSE_VERSION
+    AGY_VERSION = AGY_VERSION
     POWBOX_COMMIT = POWBOX_COMMIT
     POWBOX_COMMIT_CODEX = POWBOX_COMMIT_CODEX
     POWBOX_COMMIT_BASE = POWBOX_COMMIT_BASE

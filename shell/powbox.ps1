@@ -399,7 +399,7 @@ function agent-image-info {
         Write-Error "Image $img not found - build it with agent-update."
         return
     }
-    $fmt = '{{index .Config.Labels `powbox.commit.base`}}|{{index .Config.Labels `powbox.commit.codex`}}|{{index .Config.Labels `powbox.commit.claude`}}|{{index .Config.Labels `powbox.codex.version`}}|{{index .Config.Labels `powbox.claude.version`}}|{{index .Config.Labels `powbox.layers.set`}}|{{index .Config.Labels `powbox.layers.digest`}}|{{index .Config.Labels `powbox.commit.layers`}}|{{index .Config.Labels `powbox.muse.version`}}'
+    $fmt = '{{index .Config.Labels `powbox.commit.base`}}|{{index .Config.Labels `powbox.commit.codex`}}|{{index .Config.Labels `powbox.commit.claude`}}|{{index .Config.Labels `powbox.codex.version`}}|{{index .Config.Labels `powbox.claude.version`}}|{{index .Config.Labels `powbox.layers.set`}}|{{index .Config.Labels `powbox.layers.digest`}}|{{index .Config.Labels `powbox.commit.layers`}}|{{index .Config.Labels `powbox.muse.version`}}|{{index .Config.Labels `powbox.agy.version`}}'
     $p = (docker image inspect $img --format $fmt) -split '\|'
     Write-Host "$img - powbox commit that built each layer:"
     Write-Host ("  base:         {0}" -f (_Powbox-NormLabel $p[0]))
@@ -415,6 +415,11 @@ function agent-image-info {
     $museVer = if ($p.Count -gt 8) { $p[8] } else { "" }
     if ($museVer -and $museVer -ne '<no value>' -and $museVer -ne 'none') {
         Write-Host ("  muse:         {0}  (optional harness)" -f $museVer)
+    }
+    # The Antigravity CLI is opt-in the same way, and peer-only.
+    $agyVer = if ($p.Count -gt 9) { $p[9] } else { "" }
+    if ($agyVer -and $agyVer -ne '<no value>' -and $agyVer -ne 'none') {
+        Write-Host ("  agy:          {0}  (optional peer)" -f $agyVer)
     }
     $head = git -C $env:POWBOX_ROOT rev-parse --short HEAD 2>$null
     if ($LASTEXITCODE -eq 0 -and $head) {
@@ -480,6 +485,11 @@ function _Powbox-InvokeBuild {
                 if ($i + 1 -ge $ExtraArgs.Count) { throw "Missing value for -MuseVersion" }
                 $i++
                 $buildParams["MuseVersion"] = [string]$ExtraArgs[$i]
+            }
+            '-agyversion' {
+                if ($i + 1 -ge $ExtraArgs.Count) { throw "Missing value for -AgyVersion" }
+                $i++
+                $buildParams["AgyVersion"] = [string]$ExtraArgs[$i]
             }
             '-pull' {
                 $buildParams["Pull"] = $true
@@ -798,5 +808,5 @@ function agent-list {
 }
 
 function agent-volumes {
-    docker volume ls --filter "name=claude-config" --filter "name=codex-config" --filter "name=muse-config" --filter "name=agent-" --format "table {{.Name}}`t{{.Driver}}`t{{.Mountpoint}}"
+    docker volume ls --filter "name=claude-config" --filter "name=codex-config" --filter "name=muse-config" --filter "name=gemini-config" --filter "name=agent-" --format "table {{.Name}}`t{{.Driver}}`t{{.Mountpoint}}"
 }

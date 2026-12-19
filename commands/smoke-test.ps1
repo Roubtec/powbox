@@ -349,6 +349,9 @@ else {
 # the opt-in binary: the setup hook, the instruction template, the build
 # epoch that gates its render (docs/entrypoint-and-runtime.md), and a data
 # directory owned by the image's user for the session volume to mount over.
+# The Antigravity probe pins the same for the optional `agy` peer: a config
+# directory owned by the image's user for the gemini-config volume to mount
+# over, its self-update switched off, and a binary that runs where it is baked.
 # The five sudo probes pin the apt-get grant (task 081): the sudoers command
 # list exactly, that `sudo apt-get` resolves to the wrapper while
 # `sudo /usr/bin/apt-get` is refused and a plain PATH (what a build-time root
@@ -413,6 +416,7 @@ else {
     'htop --version >/dev/null'
     'test "$AGENT_KNOWN_LIMITATIONS" = /usr/local/share/agent-reference/known-limitations.md && test -r "$AGENT_KNOWN_LIMITATIONS"'
     'test -x /usr/local/bin/entrypoint-muse-hook.sh && test -s /home/node/.agent-container/muse/agent.md.tmpl && test -s /home/node/.agent-container/muse/build-epoch && test -d /home/node/.local/share/muse && test -O /home/node/.local/share/muse'
+    'test -d /home/node/.gemini && test -O /home/node/.gemini && test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true && { ! command -v agy >/dev/null 2>&1 || agy --version >/dev/null; }'
     'sudo -n -l | grep -Eqx "[[:space:]]*\(ALL\) NOPASSWD: /usr/local/bin/init-firewall\.sh, /usr/local/bin/shadow-mounts\.sh, /usr/local/bin/fix-workspace-perms\.sh, /usr/local/libexec/powbox-sudo/apt-get"'
     'sudo -n apt-get --help | grep -q "^sudo apt-get is limited" && ! sudo -n /usr/bin/apt-get --version >/dev/null 2>&1 && test "$(command -v apt-get)" = /usr/bin/apt-get'
     'rc=0; out="$(sudo -n apt-get -o APT::Update::Pre-Invoke::=id update 2>&1)" || rc=$?; test "$rc" -eq 2 && printf "%s\n" "$out" | grep -q "^apt-get: refused -o: not an allowed flag"'

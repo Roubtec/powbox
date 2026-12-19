@@ -3,15 +3,16 @@
 #
 # A Claude-led workflow reviews with Codex, and a Codex-led workflow reviews
 # with Claude, through ONE command interface and ONE machine-readable result
-# contract. Either may also ask Muse Code, the optional third reviewer an image
-# carries only when it was built with it, through the same interface. The helper owns the mechanics that peer reviews previously required
+# contract. Either may also ask Muse Code or the Antigravity CLI (`agy`), the
+# optional reviewers an image carries only when it was built with them, through
+# the same interface. The helper owns the mechanics that peer reviews previously required
 # by hand: a private owner-only artifact directory, literal (never shell-eval'd)
 # prompt handling, read-only provider execution, process-group supervision with
 # a timeout, a bounded retry policy for transient failures, result parsing, and
 # process reaping on every exit path.
 #
 # Usage:
-#   peer-review-run --provider <claude|codex|muse> \
+#   peer-review-run --provider <claude|codex|muse|agy> \
 #                   --worktree <ABS_DIR> \
 #                   --prompt-file <FILE> \
 #                   --artifact-root <ABS_DIR> \
@@ -19,10 +20,14 @@
 #                   [--model <ID>] [--effort <LEVEL>]
 #
 #   --provider       claude | codex — the PEER that reviews (the opposite agent),
-#                    or muse — Muse Code, an optional extra reviewer for either.
+#                    or muse — Muse Code, an optional extra reviewer for either,
+#                    or agy — Google's Antigravity CLI, another optional one.
 #   --worktree       absolute path to the checkout the peer reviews (read-only).
 #   --prompt-file    file whose CONTENTS are the literal review prompt; fed to
 #                    the provider on stdin, never interpolated through a shell.
+#                    (agy alone is given the prompt as one argv element, still
+#                    never through a shell, and an empty stdin; see
+#                    "Antigravity specifics".)
 #   --artifact-root  absolute directory OUTSIDE the worktree under which a
 #                    per-invocation owner-only (0700) session dir is created, with
 #                    a fresh owner-only attempt dir per attempt nested inside it, so
@@ -71,6 +76,9 @@
 #                    attempt budget, so at the default two a run that took it
 #                    has no transient retry left. An explicit --model is used
 #                    as given, with no fallback.
+#                    For agy with no --model, none is named: the CLI's own
+#                    default applies (Gemini Neon on the plans that include it)
+#                    and the result reports `model:null`.
 #   --effort         reasoning effort: low | medium | high | xhigh | max
 #                    (`max` is not offered by codex). Default: high, for EVERY
 #                    provider.
@@ -148,14 +156,19 @@
 # that did not happen. The Claude fallback is the costly one — a run that might have
 # authenticated on the env credential ends `unavailable` — so its reason states
 # that the env credential was never tried, which is a different result from an
-# `unavailable` both credentials produced. The capability help probe's reap is
-# not an attempt's reap and suppresses nothing.
+# `unavailable` both credentials produced. A probe's reap (the capability help
+# probe's, or the agy sign-in probe's) is not an attempt's reap and suppresses
+# nothing.
 #
 # Budgeting the wait: a caller that waits for this helper in one blocking call
 # must size that wait for the WORST case, which is every attempt running to its
 # deadline:
 #
 #   attempts x (timeout + ~5s to reap) + ~10s for the capability probe
+#
+# (An agy review asks `agy login --status` before each attempt, a fraction of a
+# second when it answers. One that never answers costs up to 15s, once: it ends
+# the run as `unavailable`.)
 #
 # Agent harnesses cap a foreground tool call (Claude Code's Bash tool at 600
 # seconds), and a helper killed by that cap emits no result and may leave its
@@ -290,9 +303,61 @@
 # an unreachable one is `unavailable` within seconds: Muse itself does not fail
 # on it, but retries its connections for many minutes on a cached catalog.
 #
+# Antigravity specifics. UNVERIFIED AGAINST A SIGNED-IN CLI: this adapter was
+# written from Google's documentation and from what a signed-out `agy` 1.6.0
+# does, because no subscription was available to run a review with.
+# docs/antigravity-notes.md lists what was observed, what is only documented
+# and what is unknown, with the checks to make on a first signed-in run.
+# Observed on the real binary: `agy login --status` answers in a fraction of a
+# second for every credential route (a stored sign-in, a `GEMINI_API_KEY` the
+# CLI's settings select with `"modelProvider": "gemini"`, and
+# `AGY_ADC_AUTH=true`), so the adapter asks it first and a CLI with no route
+# set up is `unavailable` before a review is launched; `--print` takes the
+# prompt as its own value; on 1.6.0 a signed-out `agy --print` failed within
+# a second when its stdin was a file and waited 60 seconds on /dev/null (on
+# 1.6.1 it waited 60 seconds and ignored SIGTERM on both, and on a pipe); and
+# `--settings` rejects an unknown key or a bad value before
+# anything else, but does NOT check permission rule strings, so a rule the CLI
+# cannot use is accepted in silence. Documented but not observed: the JSON
+# result envelope, the model and effort flags' effect, and everything the
+# settings file is meant to do in a headless run.
+# Like Muse, agy has no enforced read-only mode. The adapter never passes
+# `--dangerously-skip-permissions`, so an action that needs approval is refused
+# (documented as a soft denial in headless runs), and it gives the run a
+# settings file of its own. That file pins the asking execution mode and the
+# `request-review` tool permission, so that neither comes from the user's saved
+# settings, denies every file write, MCP tool and URL, and allows only a short
+# list of read-only `git` subcommands, which is how the reviewer reads the
+# diff. That is a restraint and not a sandbox, so the review prompt should
+# still say the checkout is shared. Known residuals, none of them tested:
+#   - An allow rule matches a command by its leading words, so `git diff
+#     --output=f` rides on an allowed prefix and may write to the checkout,
+#     and `git show HEAD:f > f` may too. No rule in the file refuses them.
+#     Google documents for the Antigravity App that a simple redirect still
+#     prefix-matches and that a `regex:` rule is matched word by word, not
+#     across the line, which leaves no deny that could refuse either. Its
+#     CLI section says neither, so applying both to the CLI is an inference.
+#   - Whether the user's saved `permissions` lists are merged with this file's
+#     or replaced by them is undocumented; if merged, a saved allow rule widens
+#     what the reviewer may run.
+#   - Whether a headless run loads the reviewed tree's own `.agents/`
+#     customizations (rules, hooks) is unknown: the CLI asks at startup whether
+#     a folder is trusted, and nothing says what a run with no terminal does
+#     in one nobody trusted.
+#   - The signed-in user's own `~/.gemini` rules reach the reviewer.
+# The CLI can also read prompts on stdin (`--input-format stream-json`); that
+# route is not taken because it could not be exercised signed out. The prompt
+# therefore rides on argv, which the kernel caps at 128 KiB for one argument,
+# so a prompt above 120000 bytes is `failed` before anything is launched: keep
+# the diff out of the prompt and let the reviewer read it with `git`. agy's
+# stdin is an empty file: the prompt is not there to be taken for a pasted
+# sign-in code, and on 1.6.0 (not 1.6.1) a signed-out CLI failed at once
+# instead of waiting a minute.
+#
 # Writing the prompt: assume the reviewer is offline. The codex read-only
 # sandbox has no network, the claude adapter gives the reviewer no shell or web
-# tool, and muse runs with its web tools disabled wherever its CLI offers that,
+# tool, muse runs with its web tools disabled wherever its CLI offers that, and
+# agy is denied every URL,
 # so a reviewer told to read a pull request's threads, a CI log or a linked
 # issue cannot be relied on to fetch it. Put whatever the review needs from the
 # network into the prompt file itself. Ask the reviewer to end its answer with a
@@ -318,12 +383,12 @@ usage() {
 	# Range end tracks the LAST line of the header comment block (the line above
 	# `set -uo pipefail`); extend it whenever that block grows, or --help starts
 	# truncating mid-sentence.
-	sed -n '2,307p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,372p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die_usage() {
 	echo "peer-review-run: $*" >&2
-	echo "Try: peer-review-run --provider <claude|codex|muse> --worktree <dir> --prompt-file <file> --artifact-root <dir>" >&2
+	echo "Try: peer-review-run --provider <claude|codex|muse|agy> --worktree <dir> --prompt-file <file> --artifact-root <dir>" >&2
 	exit "$EX_USAGE"
 }
 
@@ -731,7 +796,8 @@ reap_tree() {
 # fixture, and group_alive deliberately classifies zombie/dying states as dead.
 # Selectable PER SITE rather than per run because the two behaviors that must be
 # told apart differ only in WHICH reap failed — the attempt's own reap suppresses
-# every retry route, the capability probe's reap suppresses nothing.
+# every retry route, a probe's reap (the capability help probe's, the agy
+# sign-in probe's) suppresses nothing.
 #
 # The genuine reap always RUNS first and only its verdict is overridden, so a
 # fixture's descendants are still really signalled and killed under injection and
@@ -1113,9 +1179,9 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 case "$PROVIDER" in
-claude | codex | muse) ;;
-"") die_usage "--provider is required (claude|codex|muse)" ;;
-*) die_usage "unsupported --provider '$PROVIDER' (claude|codex|muse)" ;;
+claude | codex | muse | agy) ;;
+"") die_usage "--provider is required (claude|codex|muse|agy)" ;;
+*) die_usage "unsupported --provider '$PROVIDER' (claude|codex|muse|agy)" ;;
 esac
 
 # --- strength knobs ----------------------------------------------------------
@@ -1362,113 +1428,130 @@ case "$PROVIDER" in
 codex) PROVIDER_HELP_CMD=(codex exec --help) ;;
 claude) PROVIDER_HELP_CMD=(claude --help) ;;
 muse) PROVIDER_HELP_CMD=(muse exec --help) ;;
+agy) PROVIDER_HELP_CMD=(agy --help) ;;
 esac
 PROVIDER_HELP_FILE="$SESSION_DIR/$PROVIDER-help.txt"
 PROVIDER_HELP=""
 PROVIDER_HELP_PROBED=0
+
+# supervised_probe <name> <cap-seconds> <out-file> <command...> — run one short
+# provider side command (the help capture; agy's sign-in status) with its
+# stdout and stderr captured to <out-file>, and return the command's own exit
+# status (124 or a signal status when it was cut off). <name> only words the
+# survivor warning.
+supervised_probe() {
+	local probe_name="$1" probe_cap="$2" probe_out="$3"
+	shift 3
+	# Bound the probe: the side command should return instantly, but it must
+	# never be able to hang or leak descendants, so it runs under the SAME
+	# process-group supervision as an attempt — `set -m` isolates it into its
+	# own validated group, the captured-descendant set is seeded/refreshed
+	# while it lives, and reap_tree runs on EVERY probe exit (fast success
+	# included), so a background child the command leaves behind (an
+	# updater, a wrapper's helper) is swept by the group signal instead of
+	# outliving the run — the helper's no-live-peer-process guarantee covers
+	# the probe, not only the attempts. The WHOLE probe is bounded by
+	# min(--timeout, <cap-seconds>) (see the budget derivation below) — an inner
+	# `timeout -k <grace> <term>` plus a poll deadline at that budget, belt-and-
+	# suspenders against a hanging command — so a small --timeout caps the probe
+	# too: a side command that hangs cannot stall the run past the
+	# requested deadline before any attempt even starts, honoring the timeout
+	# contract. What a timed-out or failed probe means is the caller's to say.
+	# ACCEPTED RESIDUAL, same class as the attempt poll loop's: a probe child
+	# that BOTH daemonizes into a new session (setsid, escaping the group
+	# signal) AND is orphaned before a poll tick could snapshot it — for a
+	# sub-second probe that window spans most of its lifetime — cannot be
+	# reached by any PID walk; an in-group stray is always reaped via the group.
+	#
+	# The capture goes through a FILE, never a command substitution over a
+	# pipe: a stray descendant that INHERITED stdout would hold a pipe's
+	# write end open, and a $(...) read would then block on EOF long after
+	# the probe itself died — hanging the helper before any attempt timeout
+	# applies. With a file there is no pipe reader, and a stray inheritor of
+	# the file descriptor delays nothing. stdin comes from /dev/null so a
+	# misbehaving probe cannot sit reading the helper's own stdin either. The
+	# capture stays where the caller put it as a retained diagnostic artifact.
+	local probe_child probe_pgid probe_lead probe_t0 probe_now probe_rc
+	local probe_budget probe_term probe_grace probe_bs
+	# Bound the WHOLE probe by min(--timeout, <cap-seconds>): that budget is the
+	# hard poll backstop, with the inner `timeout` TERM at 1/2 the budget and SIGKILL at
+	# 3/4 (leaving a 1/4-budget cushion so the child is already dead by the
+	# backstop and reap_tree's group_alive returns immediately). For any realistic
+	# --timeout a hung command is thus reaped within the deadline — not
+	# deadline+grace+slack — honoring the timeout contract. TIMEOUT is validated
+	# > 0 and may be fractional; `timeout` and `awk` both accept fractional
+	# seconds. The cap keeps a hung command from waiting the full default
+	# 900s. Two bounded residuals, both irreducible here: (1) the poll loop's
+	# ~0.1s tick is the effective floor, so a sub-0.1s budget (a degenerate
+	# --timeout no review could meet anyway) is bounded to ~0.1s rather than the
+	# tinier budget — and a budget that rounds a term/grace to 0.000 just disables
+	# the inner timer, leaving the poll backstop as the bound; (2) a probe
+	# descendant that BOTH escapes the group via setsid AND ignores TERM adds
+	# reap_tree's fixed TERM+grace+KILL window (~5s) — the same stubborn-escapee
+	# residual documented above, not reachable by any deadline the group timer
+	# enforces.
+	probe_budget="$(awk -v t="$TIMEOUT" -v c="$probe_cap" 'BEGIN{b=(t<c)?t:c; printf "%.3f", b}')"
+	probe_term="$(awk -v b="$probe_budget" 'BEGIN{printf "%.3f", b/2}')"
+	probe_grace="$(awk -v b="$probe_budget" 'BEGIN{printf "%.3f", b/4}')"
+	probe_bs="$probe_budget"
+	set -m
+	(exec timeout -k "$probe_grace" "$probe_term" "$@" \
+		>"$probe_out" 2>&1 </dev/null) &
+	probe_child=$!
+	# Register the probe with the EXIT trap IMMEDIATELY, mirroring the
+	# attempt launch (see run_attempt for the full ordering rationale):
+	# leader first with an EMPTY pgid — from this very assignment the reap
+	# primitives cover the bare probe child directly (implicit-member rule:
+	# probed and signalled by positive PID while it has no captured entry),
+	# never an unvalidated group signal — captured-set seed next (the
+	# leader's identity baseline, extending coverage to descendants and
+	# handing the leader over to the start-time-verified sweep), validated
+	# pgid last, so the ps probe below runs fully covered. The signal
+	# window between $! and this assignment is the irreducible residual.
+	CURRENT_LEADER="$probe_child"
+	CURRENT_PGID=""
+	set +m
+	probe_lead="$(proc_starttime "$probe_child" || true)"
+	CAPTURED_DESC=" ${probe_child}:${probe_lead} "
+	# Same PGID validation as an attempt: signal a group only when it is
+	# provably the probe's own (see the attempt launch for the rationale).
+	probe_pgid="$(ps -o pgid= -p "$probe_child" 2>/dev/null | tr -d ' ')"
+	if [ -z "$probe_pgid" ]; then
+		probe_pgid="$probe_child"
+	elif [ "$probe_pgid" != "$probe_child" ]; then
+		probe_pgid=""
+	fi
+	CURRENT_PGID="$probe_pgid"
+	probe_t0=$(date +%s.%N)
+	while kill -0 "$probe_child" 2>/dev/null; do
+		capture_descendants "$probe_child"
+		probe_now=$(date +%s.%N)
+		# Backstop deadline over the inner timeout's own term+grace bound.
+		if awk -v a="$probe_now" -v b="$probe_t0" -v d="$probe_bs" 'BEGIN{exit !((a-b)>d)}'; then
+			break
+		fi
+		sleep 0.1
+	done
+	reaped_ok probe "$probe_child" "$probe_pgid" || {
+		REAP_WARN=1
+		printf '{"event":"warn","provider":"%s","message":"a descendant survived KILL after the %s probe"}\n' "$PROVIDER" "$probe_name" >&2
+	}
+	probe_rc=0
+	wait "$probe_child" 2>/dev/null || probe_rc=$?
+	CURRENT_LEADER=""
+	CURRENT_PGID=""
+	CAPTURED_DESC=" "
+	return "$probe_rc"
+}
+
 provider_supports() {
 	if [ "$PROVIDER_HELP_PROBED" = 0 ]; then
-		# Bound the probe: the provider help command should return instantly, but it must
-		# never be able to hang or leak descendants, so it runs under the SAME
-		# process-group supervision as an attempt — `set -m` isolates it into its
-		# own validated group, the captured-descendant set is seeded/refreshed
-		# while it lives, and reap_tree runs on EVERY probe exit (fast success
-		# included), so a background child the help path leaves behind (an
-		# updater, a wrapper's helper) is swept by the group signal instead of
-		# outliving the run — the helper's no-live-peer-process guarantee covers
-		# the probe, not only the attempts. The WHOLE probe is bounded by
-		# min(--timeout, 10s) (see the budget derivation below) — an inner
-		# `timeout -k <grace> <term>` plus a poll deadline at that budget, belt-and-
-		# suspenders against a hanging `--help` — so a small --timeout caps the probe
-		# too: a help command that hangs cannot stall the run past the
-		# requested deadline before any attempt even starts, honoring the timeout
-		# contract. If the probe
-		# times out or fails, the capture stays empty, no flag matches, and every
-		# probed feature falls back to its safe default (no --json live progress,
-		# no extra flags) rather than assuming support. ACCEPTED RESIDUAL, same
-		# class as the attempt poll loop's: a probe child that BOTH daemonizes
-		# into a new session (setsid, escaping the group signal) AND is orphaned
-		# before a poll tick could snapshot it — for a sub-second probe that
-		# window spans most of its lifetime — cannot be reached by any PID walk;
-		# an in-group stray is always reaped via the group.
-		#
-		# The capture goes through a FILE, never a command substitution over a
-		# pipe: a stray descendant that INHERITED stdout would hold a pipe's
-		# write end open, and a $(...) read would then block on EOF long after
-		# the probe itself died — hanging the helper before any attempt timeout
-		# applies. With a file there is no pipe reader, and a stray inheritor of
-		# the file descriptor delays nothing. stdin comes from /dev/null so a
-		# misbehaving probe cannot sit reading the helper's own stdin either. The
-		# capture lands in the session dir as a retained diagnostic artifact.
-		local probe_child probe_pgid probe_lead probe_t0 probe_now
-		local probe_budget probe_term probe_grace probe_bs
-		# Bound the WHOLE probe by min(--timeout, 10s): that budget is the hard poll
-		# backstop, with the inner `timeout` TERM at 1/2 the budget and SIGKILL at
-		# 3/4 (leaving a 1/4-budget cushion so the child is already dead by the
-		# backstop and reap_tree's group_alive returns immediately). For any realistic
-		# --timeout a hung `--help` is thus reaped within the deadline — not
-		# deadline+grace+slack — honoring the timeout contract. TIMEOUT is validated
-		# > 0 and may be fractional; `timeout` and `awk` both accept fractional
-		# seconds. The 10s cap keeps a hung `--help` from waiting the full default
-		# 900s. Two bounded residuals, both irreducible here: (1) the poll loop's
-		# ~0.1s tick is the effective floor, so a sub-0.1s budget (a degenerate
-		# --timeout no review could meet anyway) is bounded to ~0.1s rather than the
-		# tinier budget — and a budget that rounds a term/grace to 0.000 just disables
-		# the inner timer, leaving the poll backstop as the bound; (2) a probe
-		# descendant that BOTH escapes the group via setsid AND ignores TERM adds
-		# reap_tree's fixed TERM+grace+KILL window (~5s) — the same stubborn-escapee
-		# residual documented above, not reachable by any deadline the group timer
-		# enforces.
-		probe_budget="$(awk -v t="$TIMEOUT" 'BEGIN{b=(t<10)?t:10; printf "%.3f", b}')"
-		probe_term="$(awk -v b="$probe_budget" 'BEGIN{printf "%.3f", b/2}')"
-		probe_grace="$(awk -v b="$probe_budget" 'BEGIN{printf "%.3f", b/4}')"
-		probe_bs="$probe_budget"
-		set -m
-		(exec timeout -k "$probe_grace" "$probe_term" "${PROVIDER_HELP_CMD[@]}" \
-			>"$PROVIDER_HELP_FILE" 2>&1 </dev/null) &
-		probe_child=$!
-		# Register the probe with the EXIT trap IMMEDIATELY, mirroring the
-		# attempt launch (see run_attempt for the full ordering rationale):
-		# leader first with an EMPTY pgid — from this very assignment the reap
-		# primitives cover the bare probe child directly (implicit-member rule:
-		# probed and signalled by positive PID while it has no captured entry),
-		# never an unvalidated group signal — captured-set seed next (the
-		# leader's identity baseline, extending coverage to descendants and
-		# handing the leader over to the start-time-verified sweep), validated
-		# pgid last, so the ps probe below runs fully covered. The signal
-		# window between $! and this assignment is the irreducible residual.
-		CURRENT_LEADER="$probe_child"
-		CURRENT_PGID=""
-		set +m
-		probe_lead="$(proc_starttime "$probe_child" || true)"
-		CAPTURED_DESC=" ${probe_child}:${probe_lead} "
-		# Same PGID validation as an attempt: signal a group only when it is
-		# provably the probe's own (see the attempt launch for the rationale).
-		probe_pgid="$(ps -o pgid= -p "$probe_child" 2>/dev/null | tr -d ' ')"
-		if [ -z "$probe_pgid" ]; then
-			probe_pgid="$probe_child"
-		elif [ "$probe_pgid" != "$probe_child" ]; then
-			probe_pgid=""
-		fi
-		CURRENT_PGID="$probe_pgid"
-		probe_t0=$(date +%s.%N)
-		while kill -0 "$probe_child" 2>/dev/null; do
-			capture_descendants "$probe_child"
-			probe_now=$(date +%s.%N)
-			# Backstop deadline over the inner timeout's own term+grace bound.
-			if awk -v a="$probe_now" -v b="$probe_t0" -v d="$probe_bs" 'BEGIN{exit !((a-b)>d)}'; then
-				break
-			fi
-			sleep 0.1
-		done
-		reaped_ok probe "$probe_child" "$probe_pgid" || {
-			REAP_WARN=1
-			printf '{"event":"warn","provider":"%s","message":"a descendant survived KILL after the help probe"}\n' "$PROVIDER" >&2
-		}
-		wait "$probe_child" 2>/dev/null || true
-		CURRENT_LEADER=""
-		CURRENT_PGID=""
-		CAPTURED_DESC=" "
+		# One supervised capture per run, bounded by min(--timeout, 10s). If the
+		# probe times out or fails, the capture stays empty, no flag matches, and
+		# every probed feature falls back to its safe default (no --json live
+		# progress, no extra flags) rather than assuming support. The capture
+		# lands in the session dir.
+		supervised_probe help 10 "$PROVIDER_HELP_FILE" "${PROVIDER_HELP_CMD[@]}" || true
 		PROVIDER_HELP="$(cat "$PROVIDER_HELP_FILE" 2>/dev/null || true)"
 		PROVIDER_HELP_PROBED=1
 	fi
@@ -1488,8 +1571,9 @@ EFFECTIVE_MODEL=""
 EFFECTIVE_EFFORT=""
 
 # --- provider command builders ----------------------------------------------
-# Each builder populates the CMD array. The prompt is NEVER placed on argv or
-# expanded by a shell — it is fed on stdin from the attempt's prompt.txt.
+# Each builder populates the CMD array. The prompt is NEVER expanded by a shell,
+# and it is fed on stdin from the attempt's prompt.txt rather than placed on
+# argv, with one exception: agy (see build_cmd_agy).
 CMD=()
 
 build_cmd_claude() {
@@ -1702,6 +1786,120 @@ build_cmd_muse() {
 	LIVE=0
 }
 
+# Antigravity CLI (`agy`). Headless mode is `--print`, which takes the prompt
+# as its own value. The CLI also reads prompts on stdin under
+# `--input-format stream-json`, but that route could not be exercised without
+# a sign-in, so the adapter keeps to the one whose argument handling was
+# observed: the prompt rides on argv as ONE element, attached to the flag
+# (`--print=<prompt>`) so that a prompt starting with `-` is never read as an
+# option. It is still never passed through a shell. See "Antigravity specifics"
+# in the header for what of this is observed and what is only documented.
+#   --output-format json   one JSON envelope on stdout; its `status` says
+#                       whether `response` is a usable answer.
+#   --settings <file>   this attempt's own settings (see agy_write_settings):
+#                       session-only, never saved to the user's settings.json.
+#   --no-server         run the language server inside this process rather than
+#                       attaching to, or starting, a shared background one that
+#                       would outlive the review and escape the reap.
+# No --dangerously-skip-permissions, ever: without it the CLI refuses whatever
+# the settings file does not allow instead of asking.
+# --settings and --no-server are passed UNCONDITIONALLY, for the reason
+# --disable-write is on Muse: a help probe that printed nothing must not be
+# able to launch a review without the restraint, or one that leaves a server
+# behind. A CLI that lacks either flag rejects it and the attempt fails closed.
+# The remaining flags are added only where the installed CLI advertises them:
+#   --disable-slash-commands   a prompt line starting with `/` is review text,
+#                       not a command or a skill to expand.
+# AGY_CLI_DISABLE_AUTO_UPDATE keeps a review from replacing the binary under a
+# sibling review; it rides as an `env` prefix, which execs in place.
+readonly AGY_PROMPT_MAX_BYTES=120000
+# `--settings` is documented to override the user's saved settings.json key by
+# key, so every key the restraint rests on is named here, not inherited: the
+# asking execution mode (`""`; left unset, a headless run is documented to pick
+# `auto`, which edits workspace files), the tool permission (a saved
+# `always-proceed` runs unlisted commands unasked) and non-workspace access.
+# There is deliberately no `command(...)` deny. Google documents a `regex:` rule
+# as matched word by word from the start of the command, but for the Antigravity
+# App; its CLI section is silent, so that the CLI does the same is an inference.
+# If it does, no deny can refuse a redirect or an `--output` option wherever it
+# appears, and `--settings` accepts a rule that matches nothing without
+# complaint.
+agy_write_settings() { # <file>
+	cat >"$1" <<'AGYSETTINGS'
+{
+  "agentMode": "",
+  "toolPermission": "request-review",
+  "allowNonWorkspaceAccess": false,
+  "disableSlashCommands": true,
+  "permissions": {
+    "deny": [
+      "write_file(*)",
+      "mcp(*)",
+      "read_url(*)",
+      "execute_url(*)"
+    ],
+    "allow": [
+      "command(git diff)",
+      "command(git show)",
+      "command(git log)",
+      "command(git status)",
+      "command(git blame)",
+      "command(git ls-files)",
+      "command(git rev-parse)",
+      "command(git merge-base)",
+      "command(git cat-file)",
+      "command(git --no-pager diff)",
+      "command(git --no-pager show)",
+      "command(git --no-pager log)"
+    ]
+  }
+}
+AGYSETTINGS
+}
+build_cmd_agy() {
+	local dir="$1"
+	agy_write_settings "$dir/agy-settings.json"
+	CMD=(env AGY_CLI_DISABLE_AUTO_UPDATE=true agy "--print=$(cat "$dir/prompt.txt")")
+	CMD+=(--output-format json --settings "$dir/agy-settings.json" --no-server)
+	provider_supports '--disable-slash-commands' && CMD+=(--disable-slash-commands)
+	if [ -n "$MODEL" ]; then
+		CMD+=(--model "$MODEL")
+		EFFECTIVE_MODEL="$MODEL"
+	else
+		EFFECTIVE_MODEL=""
+	fi
+	if provider_supports '--effort'; then
+		CMD+=(--effort "$EFFORT")
+		EFFECTIVE_EFFORT="$EFFORT"
+	else
+		EFFECTIVE_EFFORT=""
+		echo "peer-review-run: installed agy has no --effort; running at the CLI's default effort (result reports effort:null)" >&2
+	fi
+	# One JSON envelope at the end, so the run is buffered.
+	LIVE=0
+}
+
+# 0 when `agy login --status` finds a credential set up. On 1.6.0 it speaks
+# for every route, not only the stored sign-in: it accepts a GEMINI_API_KEY
+# where the CLI's settings select it with "modelProvider": "gemini" and reports
+# the key alone as not signed in, and under AGY_ADC_AUTH=true it checks the
+# application default credentials. So no environment variable skips it.
+# Asking first gives the caller agy's own reason without launching a review.
+# That reason, the probe's `Error:` line or else its first line, is left in
+# AGY_AUTH_ERR.
+# It runs as a supervised probe, like the help capture and for the same two
+# reasons: the answer is read from a file in the attempt directory, so a child
+# the status command leaves holding its stdout cannot keep a read waiting, and
+# whatever it leaves behind is reaped, on a signed-in answer too. The whole
+# probe is bounded by min(--timeout, 15s), with TERM at half of that.
+AGY_AUTH_ERR=""
+agy_signed_in() { # <attempt-dir>
+	local status_file="$1/agy-login-status.txt"
+	supervised_probe sign-in 15 "$status_file" env AGY_CLI_DISABLE_AUTO_UPDATE=true agy login --status && return 0
+	AGY_AUTH_ERR="$(awk '/^Error:/ { print; found = 1; exit } NF && first == "" { first = $0 } END { if (!found) print first }' "$status_file" 2>/dev/null || true)"
+	return 1
+}
+
 # The forward proxy Muse's settings file names (`endpoint_transport.proxy`, the
 # setting the tailnet proxy guide uses), or nothing. Muse honors
 # XDG_CONFIG_HOME for that file, so the same path is resolved here.
@@ -1816,6 +2014,14 @@ extract_final_message() {
 	muse)
 		# Without --json, `muse exec` prints the final answer alone on stdout.
 		cat "$out" 2>/dev/null || true
+		;;
+	agy)
+		# `--output-format json` prints ONE envelope. Only `status: SUCCESS`
+		# carries an answer; ERROR, CANCELED, WAITING and the rest are a run that
+		# produced none, whatever text sits in `response`.
+		jq -e . "$out" >/dev/null 2>&1 || return 1
+		[ "$(jq -r '.status // ""' "$out" 2>/dev/null)" = SUCCESS ] || return 1
+		jq -r '.response // ""' "$out"
 		;;
 	esac
 }
@@ -2070,9 +2276,10 @@ run_attempt() {
 	# nothing, so the flag must not read as confirmation there (the preflight
 	# early return below is such a path today). Attempt-scoped deliberately —
 	# REAP_WARN is run-global, is never reset, and is also raised by the
-	# capability probe, which runs inside attempt one AFTER this reset block, so
-	# gating a retry on it would suppress over a stray `--help` descendant that
-	# has nothing to do with the finished attempt's provider tree.
+	# probes (the capability help probe and agy's sign-in probe), which run
+	# inside an attempt AFTER this reset block, so gating a retry on it would
+	# suppress over a stray `--help` or `login --status` descendant that has
+	# nothing to do with the finished attempt's provider tree.
 	ATT_REAP_CONFIRMED=0
 	REVIEW_FILE=""
 	PROSE_FILE=""
@@ -2096,7 +2303,8 @@ run_attempt() {
 	: >"$out"
 	: >"$err"
 
-	# Literal prompt: copied in, then fed on stdin. Never on argv, never eval'd.
+	# Literal prompt: copied in, then fed on stdin (agy: passed as one argv
+	# element instead). Never eval'd.
 	# A restate attempt is fed the restate request built from the review instead.
 	if [ "$ATT_PURPOSE" = restate ]; then
 		if ! write_restate_prompt "$dir" "$RESTATE_SOURCE"; then
@@ -2144,10 +2352,31 @@ run_attempt() {
 		fi
 	fi
 
+	if [ "$PROVIDER" = agy ]; then
+		local agy_prompt_bytes
+		agy_prompt_bytes="$(wc -c <"$dir/prompt.txt" | tr -d ' ')"
+		if [ "$agy_prompt_bytes" -gt "$AGY_PROMPT_MAX_BYTES" ]; then
+			ATT_OUTCOME=failed
+			ATT_TRANSIENT=0
+			ATT_ELAPSED=$(awk -v a="$(date +%s.%N)" -v b="$start" 'BEGIN{printf "%.3f", (a-b)}')
+			ATT_REASON="the prompt is $agy_prompt_bytes bytes and agy takes its prompt as one argument, which this helper caps at $AGY_PROMPT_MAX_BYTES bytes; keep the diff out of the prompt"
+			write_meta "$dir" "$attempt_no" "failed-prompt-too-large"
+			return 0
+		fi
+		if ! agy_signed_in "$dir"; then
+			ATT_OUTCOME=unavailable
+			ATT_ELAPSED=$(awk -v a="$(date +%s.%N)" -v b="$start" 'BEGIN{printf "%.3f", (a-b)}')
+			ATT_REASON="agy has no usable credential: ${AGY_AUTH_ERR:-agy login --status failed}"
+			write_meta "$dir" "$attempt_no" "unavailable-signed-out"
+			return 0
+		fi
+	fi
+
 	case "$PROVIDER" in
 	claude) build_cmd_claude ;;
 	codex) build_cmd_codex "$dir" ;;
 	muse) build_cmd_muse "$dir" ;;
+	agy) build_cmd_agy "$dir" ;;
 	esac
 	write_meta "$dir" "$attempt_no" "launched"
 
@@ -2161,8 +2390,18 @@ run_attempt() {
 	# group) so the whole tree can be reaped by group id. The subshell execs into
 	# the provider and is the group leader.
 	FWD_LINES=0
+	# agy's prompt is on argv, so its stdin is an EMPTY FILE: not the prompt,
+	# which a CLI asking for a sign-in could take for the pasted authorization
+	# code, and not /dev/null (on 1.6.0 a signed-out agy waited 60 seconds on
+	# /dev/null but failed within a second on a file; on 1.6.1 it waited 60
+	# seconds and ignored SIGTERM on both, and on a pipe).
+	local stdin_src="$dir/prompt.txt"
+	if [ "$PROVIDER" = agy ]; then
+		stdin_src="$dir/agy-stdin"
+		: >"$stdin_src"
+	fi
 	set -m
-	(cd "$WORKTREE" && exec "${CMD[@]}" <"$dir/prompt.txt" >"$out" 2>"$err") &
+	(cd "$WORKTREE" && exec "${CMD[@]}" <"$stdin_src" >"$out" 2>"$err") &
 	child=$!
 	# Register the leader with the EXIT trap IMMEDIATELY — before the start-time
 	# read, the captured-set seed, and the PGID probe below — so a TERM/INT
@@ -2347,7 +2586,12 @@ run_attempt() {
 			write_meta "$dir" "$attempt_no" "failed-model-denied"
 			return 0
 		fi
-		if looks_unavailable "$out" "$err"; then
+		# agy words a missing or lapsed sign-in as "Authentication required" /
+		# "authentication failed or timed out", which the shared patterns do not
+		# cover; it is matched for agy alone so the other providers' classification
+		# is left exactly as it was.
+		if looks_unavailable "$out" "$err" ||
+			{ [ "$PROVIDER" = agy ] && grep -Eiq 'authentication (required|failed|interrupted)' "$out" "$err"; }; then
 			ATT_OUTCOME=unavailable
 			ATT_REASON="provider reported an authentication or usage/quota problem (exit $rc)"
 			write_meta "$dir" "$attempt_no" "unavailable"
@@ -2688,9 +2932,10 @@ while :; do
 	# nor needs its attempt count corrected afterwards.
 	#
 	# ATT_REAP_CONFIRMED is ATTEMPT-scoped and fail-closed; the run-global
-	# REAP_WARN is deliberately NOT read, because the capability help probe raises
-	# it from inside attempt one before any provider is launched, which has
-	# nothing to do with the finished attempt's tree.
+	# REAP_WARN is deliberately NOT read, because the probes (the capability help
+	# probe, agy's sign-in probe) raise it from inside an attempt before any
+	# provider is launched, which has nothing to do with the finished attempt's
+	# tree.
 	if [ "$ATT_REAP_CONFIRMED" = 0 ]; then
 		# Per-route normalization: run_attempt() leaves a transient reason
 		# optimistic ("...; retrying") and each route promised a different next

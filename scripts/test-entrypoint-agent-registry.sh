@@ -73,7 +73,8 @@ echo "Group 1: the agent registry (entrypoint: $ENTRYPOINT)"
 
 STUB="$WORK_ROOT/stub-bin"
 MUSE_BIN="$WORK_ROOT/muse-bin"
-mkdir -p "$STUB" "$MUSE_BIN"
+AGY_BIN="$WORK_ROOT/agy-bin"
+mkdir -p "$STUB" "$MUSE_BIN" "$AGY_BIN"
 
 # A setup hook stand-in: appends one line naming the agent it was run for and
 # what the registry exported for it.
@@ -103,6 +104,8 @@ chmod +x "$STUB/entrypoint-core.sh"
 
 printf '#!/bin/sh\nexit 0\n' >"$MUSE_BIN/muse"
 chmod +x "$MUSE_BIN/muse"
+printf '#!/bin/sh\nexit 0\n' >"$AGY_BIN/agy"
+chmod +x "$AGY_BIN/agy"
 
 SUT="$WORK_ROOT/entrypoint-agent.sh"
 : >"$SUT"
@@ -114,12 +117,13 @@ if grep -q '/usr/local/bin/' "$SUT"; then
 	exit 1
 fi
 
-# PATH without any directory that carries a real muse.
+# PATH without any directory that carries a real muse or agy.
 CLEAN_PATH=""
 IFS=: read -r -a path_dirs <<<"$PATH"
 for dir in "${path_dirs[@]}"; do
 	[ -n "$dir" ] || continue
 	[ -x "$dir/muse" ] && continue
+	[ -x "$dir/agy" ] && continue
 	CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$dir"
 done
 if ! PATH="$CLEAN_PATH" command -v bash >/dev/null 2>&1; then
@@ -129,10 +133,14 @@ fi
 
 OUT=""
 ERR=""
-# run <with-muse|without-muse> <env assignment>... -- <cmd>...
+# run <with-muse|without-muse|with-agy|with-both> <env assignment>... -- <cmd>...
 run() {
 	local path="$CLEAN_PATH"
-	[ "$1" = with-muse ] && path="$MUSE_BIN:$CLEAN_PATH"
+	case "$1" in
+	with-muse) path="$MUSE_BIN:$CLEAN_PATH" ;;
+	with-agy) path="$AGY_BIN:$CLEAN_PATH" ;;
+	with-both) path="$MUSE_BIN:$AGY_BIN:$CLEAN_PATH" ;;
+	esac
 	shift
 	local envs=()
 	while [ "$1" != "--" ]; do
@@ -219,6 +227,52 @@ if run with-muse PRIMARY_AGENT=codex -- codex; then
 	is "muse baked, codex primary: claude and muse are peers" "$(field peer)" "claude muse"
 else
 	ko "muse baked, codex primary: the entrypoint exited non-zero ($(cat "$ERR"))"
+fi
+
+# The Antigravity CLI is peer-only: listed where its binary is baked, never
+# seeded (it has no hook) and never the primary agent.
+if run with-agy PRIMARY_AGENT=claude -- claude --dangerously-skip-permissions; then
+	is "agy baked, claude primary: agy is listed as a peer" "$(field peer)" "codex agy"
+	is "agy baked, claude primary: codex alone is seeded" "$(field hook | cut -d'|' -f1)" "codex"
+	if grep -q agy "$ERR"; then
+		ko "agy baked, claude primary: the entrypoint reported something about agy: $(cat "$ERR")"
+	else
+		ok "agy baked, claude primary: nothing is reported for agy"
+	fi
+else
+	ko "agy baked, claude primary: the entrypoint exited non-zero ($(cat "$ERR"))"
+fi
+
+if run with-agy PRIMARY_AGENT=agy -- agy --dangerously-skip-permissions; then
+	is "agy baked, agy asked for: falls back to claude" "$(field primary)" "claude"
+	if grep -q "PRIMARY_AGENT 'agy' can be called as a peer but not launched" "$ERR"; then
+		ok "agy baked, agy asked for: the fallback says it is peer-only"
+	else
+		ko "agy baked, agy asked for: expected the peer-only message, got: $(cat "$ERR")"
+	fi
+	is "agy baked, agy asked for: agy stays a peer of the fallback" "$(field peer)" "codex agy"
+else
+	ko "agy baked, agy asked for: the entrypoint exited non-zero"
+fi
+
+if run without-muse PRIMARY_AGENT=agy -- agy; then
+	is "no agy baked, agy asked for: falls back to claude" "$(field primary)" "claude"
+	is "no agy baked, agy asked for: agy is not a peer" "$(field peer)" "codex"
+	if grep -q "PRIMARY_AGENT 'agy' is not baked into this image" "$ERR" && ! grep -q "can be called as a peer" "$ERR"; then
+		ok "no agy baked, agy asked for: the fallback says it is not baked, not that it can be called"
+	else
+		ko "no agy baked, agy asked for: expected the not-baked message alone, got: $(cat "$ERR")"
+	fi
+else
+	ko "no agy baked, agy asked for: the entrypoint exited non-zero"
+fi
+
+if run with-both PRIMARY_AGENT=muse -- muse --yolo; then
+	is "muse and agy baked, muse primary: the peers are the other two and agy" "$(field peer)" "claude codex agy"
+	is "muse and agy baked, muse primary: only the launchable agents are seeded" \
+		"$(sed -n 's/^hook=\([a-z]*\)|.*/\1/p' "$OUT" | tr '\n' ' ' | sed 's/ $//')" "claude codex"
+else
+	ko "muse and agy baked, muse primary: the entrypoint exited non-zero ($(cat "$ERR"))"
 fi
 
 # --- Group 2: the Muse hook ---------------------------------------------------

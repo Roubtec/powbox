@@ -4319,6 +4319,12 @@ assert_eq "20k: the review of record is attempt two's" "$(cat "$(jqf "$RUN_RESUL
 #   21m  a `login --status` that never answers is cut off inside the probe's
 #        budget, which a --timeout below the probe's 15-second cap shortens,
 #        and is unavailable
+#   21n  a run agy ended because a command needed an approval (exit 0, SUCCESS,
+#        an empty response and `denied_actions`, as 1.6.1 really answers) is
+#        forfeited with a reason that names the refused action
+#   21o  an empty response with no refused action keeps the plain reason
+#   21p  an exhausted weekly quota, in 1.6.1's own words and exit status, is
+#        unavailable and not retried
 unset GEMINI_API_KEY AGY_ADC_AUTH
 make_agy_fake() { # <case-dir> <body run after the call is recorded>
 	cat >"$1/bin/agy" <<AGYFAKE
@@ -4376,14 +4382,15 @@ assert_contains "21a: slash commands off" "$agy_argv" "--disable-slash-commands"
 assert_contains "21a: effort on argv" "$agy_argv" "--effort
 medium"
 assert_not_contains "21a: no model on argv" "$agy_argv" "--model"
-assert_not_contains "21a: permissions are never skipped" "$agy_argv" "--dangerously-skip-permissions"
+assert_contains "21a: approvals are off, so none can end the run" "$agy_argv" "--dangerously-skip-permissions"
 assert_eq "21a: self-update is off for the run" "$(cat "$d/update-env.1")" true
 assert_eq "21a: the settings file is valid JSON" "$(jq -e . "$d/settings-seen.1" >/dev/null 2>&1 && echo ok)" ok
 assert_eq "21a: the settings file sits in this run's artifact tree" "$(tr '\0' '\n' <"$d/argv0.1" | grep -A1 -x -- --settings | tail -1 | grep -c "^$d/artifacts/")" 1
 assert_eq "21a: file writes are denied" "$(jq -r '.permissions.deny | index("write_file(*)") != null' "$d/settings-seen.1")" true
 assert_eq "21a: MCP tools and URLs are denied" "$(jq -r '[.permissions.deny[] | select(. == "mcp(*)" or . == "read_url(*)" or . == "execute_url(*)")] | length' "$d/settings-seen.1")" 3
-assert_eq "21a: only git subcommands are allowed" "$(jq -r '[.permissions.allow[] | select(startswith("command(git ") | not)] | length' "$d/settings-seen.1")" 0
-assert_eq "21a: nothing is allowed wholesale" "$(jq -r '[.permissions.allow[] | select(test("\\(\\*\\)"))] | length' "$d/settings-seen.1")" 0
+assert_eq "21a: every shell command is allowed, so none needs the approval that ends a run" "$(jq -c '.permissions.allow' "$d/settings-seen.1")" '["command(*)"]'
+assert_eq "21a: no shell command is denied, since a deny rule outranks the allow" "$(jq -r '[.permissions.deny[] | select(startswith("command(") or startswith("unsandboxed("))] | length' "$d/settings-seen.1")" 0
+assert_eq "21a: the terminal sandbox is pinned off, not inherited" "$(jq -c '.enableTerminalSandbox' "$d/settings-seen.1")" false
 assert_eq "21a: the asking mode is pinned" "$(jq -r '.agentMode' "$d/settings-seen.1")" ""
 assert_eq "21a: the tool permission is pinned, not inherited" "$(jq -r '.toolPermission' "$d/settings-seen.1")" request-review
 assert_eq "21a: non-workspace access is pinned off" "$(jq -r '.allowNonWorkspaceAccess' "$d/settings-seen.1")" false
@@ -4448,6 +4455,8 @@ assert_contains "21g: the settings file is passed without the probe's say-so" "$
 assert_contains "21g: nor is --no-server left to the probe" "$agy_argv" "--no-server"
 assert_not_contains "21g: an unadvertised flag is not passed" "$agy_argv" "--disable-slash-commands"
 assert_not_contains "21g: nor an unadvertised effort" "$agy_argv" "--effort"
+assert_not_contains "21g: nor an unadvertised approval bypass" "$agy_argv" "--dangerously-skip-permissions"
+assert_eq "21g: the settings file still allows every shell command" "$(jq -c '.permissions.allow' "$d/settings-seen.1")" '["command(*)"]'
 assert_eq "21g: effort is reported as not applied" "$(jqf "$RUN_RESULT" .effort)" null
 
 d="$(new_case)"
@@ -4534,6 +4543,40 @@ assert_contains "21m: the reason names the probe" "$(jqf "$RUN_RESULT" .reason)"
 # and ran to its own 15-second cap would be stopped at 7.5, so the limit sits
 # between the two.
 assert_prompt "21m: the hung probe is cut off inside --timeout, not at the probe's own cap" "$((t1 - t0))" 6
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_agy_fake "$d" 'jq -cn "{conversation_id: \"c1\", status: \"SUCCESS\", response: \"\", num_turns: 1, denied_actions: [{action: \"command\", display_name: \"Bash\"}]}"
+echo "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied." >&2
+exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21n: a run ended by a refused command is forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "21n: never a verdict" "$(jqf "$RUN_RESULT" .verdict)" none
+assert_eq "21n: not retried" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_contains "21n: the reason says an action was not allowed" "$(jqf "$RUN_RESULT" .reason)" "an action its review settings do not allow"
+assert_contains "21n: and names it as agy does" "$(jqf "$RUN_RESULT" .reason)" "(Bash)"
+assert_not_contains "21n: it is not reported as an empty answer" "$(jqf "$RUN_RESULT" .reason)" "empty final message"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_agy_fake "$d" 'envelope SUCCESS ""; exit 0'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21o: an empty answer is forfeited" "$(jqf "$RUN_RESULT" .outcome)" forfeited
+assert_eq "21o: with the plain reason when nothing was refused" "$(jqf "$RUN_RESULT" .reason)" "provider exited 0 with an empty final message"
+
+d="$(new_case)"
+# shellcheck disable=SC2016 # expanded by the fake, not here
+make_agy_fake "$d" 'jq -cn "{conversation_id: \"c1\", status: \"ERROR\", response: \"\", error: \"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 164h13m56s.\", num_turns: 1, finished_reason: \"error\"}"
+echo "error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 164h13m56s." >&2
+echo "AGY_ERROR: {\"short_error\":\"RESOURCE_EXHAUSTED (code 429): Individual quota reached.\",\"status\":\"RESOURCE_EXHAUSTED\",\"error_code\":429,\"code_kind\":\"http\",\"retryable\":true}" >&2
+exit 3'
+# shellcheck disable=SC2046
+run "$d" $(std_args "$d" agy)
+assert_eq "21p: an exhausted quota is unavailable" "$(jqf "$RUN_RESULT" .outcome)" unavailable
+assert_eq "21p: not retried, though agy calls the error retryable" "$(jqf "$RUN_RESULT" .attempts)" 1
+assert_eq "21p: agy's exit status is carried" "$(jqf "$RUN_RESULT" .exitStatus)" 3
 
 if [ "$fails" -ne 0 ]; then
 	echo "peer-review-run unit test: $fails/$checks checks FAILED." >&2

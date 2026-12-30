@@ -165,14 +165,14 @@ ENV PATH="/opt/mssql-tools18/bin:${PATH}"
 # --retry-all-errors additionally rides out transient CDN 5xx/timeouts. Safe here
 # because both artifacts are sha256-pinned below, so a retried/partial download can
 # never smuggle in different bits.
-RUN GO_VERSION=1.27.4 \
-    && GOLANGCI_LINT_VERSION=2.15.0 \
+RUN GO_VERSION=1.27.5 \
+    && GOLANGCI_LINT_VERSION=2.16.0 \
     && arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-        amd64) go_sha256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 \
-               golangci_sha256=9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea ;; \
-        arm64) go_sha256=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 \
-               golangci_sha256=b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998 ;; \
+        amd64) go_sha256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 \
+               golangci_sha256=9bb2f6f4a1d527a30f4dbf185efcb6435e86578f3bef62eb0a476467ca15e758 ;; \
+        arm64) go_sha256=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb \
+               golangci_sha256=528fd13315d32c624407cbd1f8e0193cbb469c3911ff5c998fbc5a40091e1066 ;; \
         *) echo "no pinned Go/golangci-lint checksums for architecture: $arch" >&2; exit 1 ;; \
     esac \
     && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --http1.1 -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${arch}.tar.gz" \
@@ -227,11 +227,11 @@ ENV PATH="/usr/local/go/bin:/home/node/go/bin:${PATH}"
 # loads byte-for-byte in a particular deployed engine version.
 #
 # Placed low so an OPA bump never busts the expensive apt/mssql/pwsh/Go layers.
-RUN OPA_VERSION=1.23.0 \
+RUN OPA_VERSION=1.23.3 \
     && arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-        amd64) opa_sha256=e017efe78c61f66c2a242b8493ddad9a94dd704d839cb806a857d7cdfed41ee5 ;; \
-        arm64) opa_sha256=ece9528770475698999b38b8372182e5d93e8d64b718a3e95afb87fc81ecd8a6 ;; \
+        amd64) opa_sha256=c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022 ;; \
+        arm64) opa_sha256=8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec ;; \
         *) echo "no pinned OPA checksum for architecture: $arch" >&2; exit 1 ;; \
     esac \
     && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --http1.1 -o /usr/local/bin/opa \

@@ -227,11 +227,11 @@ ENV PATH="/usr/local/go/bin:/home/node/go/bin:${PATH}"
 # loads byte-for-byte in a particular deployed engine version.
 #
 # Placed low so an OPA bump never busts the expensive apt/mssql/pwsh/Go layers.
-RUN OPA_VERSION=1.23.0 \
+RUN OPA_VERSION=1.23.3 \
     && arch="$(dpkg --print-architecture)" \
     && case "$arch" in \
-        amd64) opa_sha256=e017efe78c61f66c2a242b8493ddad9a94dd704d839cb806a857d7cdfed41ee5 ;; \
-        arm64) opa_sha256=ece9528770475698999b38b8372182e5d93e8d64b718a3e95afb87fc81ecd8a6 ;; \
+        amd64) opa_sha256=c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022 ;; \
+        arm64) opa_sha256=8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec ;; \
         *) echo "no pinned OPA checksum for architecture: $arch" >&2; exit 1 ;; \
     esac \
     && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors --http1.1 -o /usr/local/bin/opa \

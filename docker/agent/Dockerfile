@@ -213,7 +213,7 @@ RUN SHELLCHECK_VERSION=0.11.0 \
 # its copies. The same literals sit in docker/shared/wf-check (Acorn only), the
 # Bash and PowerShell Stage 1 smoke assertions, the Tier 0 wf-check step in
 # .github/workflows/native-linux-ci.yml, README and docs/architecture.md.
-RUN npm install -g --omit=optional markdownlint-cli2@0.24.2 \
+RUN npm install -g --omit=optional markdownlint-cli2@0.25.0 \
     && npm install --prefix /usr/local/lib/wf-check --omit=dev --omit=optional --ignore-scripts acorn@8.15.0 acorn-walk@8.3.5
 USER node
 

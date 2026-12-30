@@ -10,7 +10,7 @@ Everything below is on `PATH` and ready to use — no installation needed.
 
 | Category | Tools |
 |----------|-------|
-| Core runtime | `node`, `npm`, `pnpm`, `python3`, `pip3` |
+| Core runtime | `node` (26, the current LTS), `npm`, `pnpm`, `python3`, `pip3`. Node 26 no longer bundles `corepack`, and its image no longer ships `yarn`: see "Using another Node.js version" below. |
 | Git/GitHub | `git`, `gh`, `ssh` |
 | Shell | `zsh`, `jq`, `yq`, `fzf`, `less`, `tree`, `file`, `htop`, `shfmt`, `strace`, `lsof`. `yq` is the jq wrapper for YAML (`yq --help` says so), so its filters are jq syntax, not the Go tool's. |
 | Build | `make`, `patch`, `gcc`, `g++` |
@@ -28,6 +28,18 @@ Everything below is on `PATH` and ready to use — no installation needed.
 | Sandbox | `bubblewrap` (`bwrap`) |
 
 Tools that an optional layer set adds to this image are listed at the end of this file, under "Contributed by the … layer set", when the set documents them. The table above is the floor every image carries, not a complete list: a layer set can add tools without documenting them, so check with `command -v` before concluding that a tool is missing.
+
+## Using another Node.js version
+
+A project that does not support the baked Node yet can run on its own version. None of these touches the baked one:
+
+- **For the project, committed:** `"devEngines": {"runtime": {"name": "node", "version": "^24.0.0", "onFail": "download"}}` in `package.json`. `pnpm install` then downloads that Node into the project, and `pnpm run` and `pnpm exec` use it, while a bare `node` in the shell stays the baked one. It needs a pnpm recent enough to know the field, and it adds the runtime to the lockfile.
+- **For one command:** `npx -y node@24 <script.js>`.
+- **For everything in this container, until it is recreated:** `npm install -g --prefix ~/.local node@24`. `~/.local/bin` comes before the baked Node on `PATH`; `npm uninstall -g --prefix ~/.local node` goes back.
+
+`corepack` and `yarn` install the same way (`npm install -g --prefix ~/.local corepack`); without `--prefix`, a global install fails because the default prefix belongs to root. pnpm needs neither: the baked one already runs the version a project's `packageManager` field names.
+
+`node_modules` outlives a container, so native addons built under another Node major can fail to load after an image upgrade. `pnpm rebuild` (or `npm rebuild`) in the project fixes that.
 
 ## Installing additional packages
 

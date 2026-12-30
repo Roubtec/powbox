@@ -1,4 +1,4 @@
-FROM node:24-trixie-slim
+FROM node:26-trixie-slim
 
 # System dependencies. ripgrep is baked although both agent harnesses bring
 # their own `rg`: Claude Code's is a shell function that exists only in the
@@ -66,7 +66,7 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     && rm -rf /var/lib/apt/lists/*
 
 # Silence npm's "New major version of npm available!" notice, image-wide. npm is
-# whatever the node:24 base bundles (it moves with Node, not independently), so
+# whatever the Node base image bundles (it moves with Node, not independently), so
 # the notice is unactionable noise at the end of every `npm install -g` in the
 # base, layer-set and agent builds and in every in-session npm call. Declared
 # here, right before the first npm install, so it covers those layers without
@@ -303,7 +303,7 @@ WORKDIR /home/node
 # layer-set image's set, the agent's Codex, linter and Claude layers). With
 # labels only, a bake at a new commit reuses every filesystem layer: the layer
 # chain stays the same, while the image ID, which covers the config, changes.
-ARG BASE_SOURCE_IMAGE="node:24-trixie-slim"
+ARG BASE_SOURCE_IMAGE="node:26-trixie-slim"
 ARG BASE_SOURCE_DIGEST=""
 # Powbox commit that built this base image, recorded as an inheritable label
 # only. The agent image restamps powbox.commit.base, and writes the in-container
@@ -313,7 +313,7 @@ ARG BASE_SOURCE_DIGEST=""
 ARG POWBOX_COMMIT="unknown"
 # Digest over this base layer's powbox SOURCE inputs (this Dockerfile plus every
 # file it COPYs — see scripts/base-source-files.txt). Distinct from
-# powbox.base.source.digest above, which is the UPSTREAM node:24-trixie-slim
+# powbox.base.source.digest above, which is the UPSTREAM node:26-trixie-slim
 # digest: this one changes whenever powbox's own base recipe changes.
 # check-updates.{sh,ps1} recompute it from the working tree and mark the base
 # stale on a mismatch, so adopting any base-layer change (e.g. self-hosted mode)

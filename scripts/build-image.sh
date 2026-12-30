@@ -135,7 +135,7 @@ POWBOX_COMMIT="$(powbox_commit)"
 # files it COPYs; see scripts/base-source-digest.sh). Stamped as
 # powbox.base.recipe.digest on the base image so check-updates.sh can flag a stale
 # base when powbox's own base recipe changes — the powbox-source analogue of the
-# existing upstream node:24-trixie-slim digest trigger. Only consumed by the base
+# existing upstream node:26-trixie-slim digest trigger. Only consumed by the base
 # target. Empty on the rare failure (no sha256 tool, or the manifest is gone); an
 # empty label just means check-updates cannot detect recipe staleness, never a
 # false rebuild.

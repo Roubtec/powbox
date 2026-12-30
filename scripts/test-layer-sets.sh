@@ -1117,7 +1117,7 @@ cu_state() {
 	printf '%s\n' "$UPSTREAM" >"$st/registry-digest"
 	printf '2.0.0\n' >"$st/npm/_anthropic-ai_claude-code"
 	printf '0.50.0\n' >"$st/npm/_openai_codex"
-	mkimage "$st" "$BASE" powbox.base.source=node:24-trixie-slim "powbox.base.source.digest=$UPSTREAM"
+	mkimage "$st" "$BASE" powbox.base.source=node:26-trixie-slim "powbox.base.source.digest=$UPSTREAM"
 	if [ "$#" -gt 0 ]; then
 		mkimage "$st" "$AGENT" "powbox.layers.set=$1" "powbox.layers.digest=$2"
 	else

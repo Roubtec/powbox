@@ -6,7 +6,7 @@
 # build-image.sh stamps the result as the powbox.base.recipe.digest label on the
 # base image; check-updates.sh recomputes it from the working tree and compares —
 # a mismatch means a base-layer source change and marks the base stale, the
-# powbox-source analogue of the existing upstream node:24-trixie-slim digest
+# powbox-source analogue of the existing upstream node:26-trixie-slim digest
 # trigger. Because build-time and check-time recomputation MUST agree exactly (a
 # drift would produce permanent false-positive staleness), both call THIS one
 # script, and the .ps1 sibling reproduces a byte-identical digest for the same

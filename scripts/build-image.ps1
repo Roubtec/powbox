@@ -38,7 +38,7 @@ try {
   # label (see docker/base/Dockerfile) so agent-check-updates can detect a
   # newer base.
   $baseFrom = Select-String -Path (Join-Path $rootDir "docker/base/Dockerfile") -Pattern '^FROM\s+(\S+)' | Select-Object -First 1
-  $script:BaseSourceImage = if ($baseFrom) { $baseFrom.Matches[0].Groups[1].Value } else { "node:24-trixie-slim" }
+  $script:BaseSourceImage = if ($baseFrom) { $baseFrom.Matches[0].Groups[1].Value } else { "node:26-trixie-slim" }
   $script:BaseSourceDigest = ""
 
   # Powbox commit that built this image, baked into the agent's top layers and
@@ -58,7 +58,7 @@ try {
   # the files it COPYs; see scripts/base-source-digest.ps1). Stamped as
   # powbox.base.recipe.digest on the base image so check-updates.ps1 can flag a
   # stale base when powbox's own base recipe changes - the powbox-source analogue
-  # of the existing upstream node:24-trixie-slim digest trigger. Only consumed by
+  # of the existing upstream node:26-trixie-slim digest trigger. Only consumed by
   # the base target. Empty on the rare failure (no crypto/manifest); an empty
   # label just means check-updates cannot detect recipe staleness, never a false
   # rebuild.

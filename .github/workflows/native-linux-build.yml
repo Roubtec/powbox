@@ -182,7 +182,7 @@ jobs:
           echo "layers=powbox-layers-browser-${RUNNER_OS}-${BASE_INPUTS}-${LAYERS_INPUTS}-${digest#sha256:}" >>"$GITHUB_OUTPUT"
 
       # Cache-awareness, footprint-respecting edition. The cheap, robust win is
-      # to cache the EXPENSIVE base image (node:24-trixie-slim + ~12 apt groups,
+      # to cache the EXPENSIVE base image (node:26-trixie-slim + ~12 apt groups,
       # ~13 min cold) as a docker-save tarball keyed on its inputs. On a hit we
       # load it and rebuild only the agent layers; on a miss we build base+agent
       # fresh and save the base for next time. This works with the DEFAULT docker

@@ -269,7 +269,7 @@ base_source="" base_baked="" base_latest=""
 # Powbox base-source ("recipe") staleness: the base image records a digest over
 # its own build inputs (powbox.base.recipe.digest); if the working tree's
 # recomputed digest differs, the base layer's powbox source changed and the base
-# is stale independently of the upstream node:24-trixie-slim digest. See
+# is stale independently of the upstream node:26-trixie-slim digest. See
 # scripts/base-source-digest.sh.
 base_recipe_baked="" base_recipe_now="" recipe_stale=false
 layers_baked_set="" layers_baked_digest=""

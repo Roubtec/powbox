@@ -157,7 +157,7 @@ The volume is per container rather than shared like `muse-config`, because that 
 
 Google's [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`) can be baked in as a further optional harness, as a peer only: the other agents can call it, and `peer-review-run --provider agy` asks it for a review, but there is no launcher or shortcut that starts it as the primary agent.
 It is off by default (`AGY_VERSION=none`); the binary adds about 370 MB and needs a Google AI plan that includes the CLI, or a Gemini API key.
-**This integration has not been run against a signed-in CLI yet.** It was written from Google's documentation and from the signed-out binary's behavior, so treat the first signed-in runs as its test; [docs/antigravity-notes.md](docs/antigravity-notes.md) lists what was observed and what was only read.
+**Mind the allowance.** One review of a real branch took about 19% of a small individual plan's weekly allowance, so check `agy usage` first. A review runs with approvals off (`--dangerously-skip-permissions`), because the CLI ends a headless run at the first command that needs one; rules in its settings file still refuse the file-writing tool, and its shell is open, like Muse's. [docs/antigravity-notes.md](docs/antigravity-notes.md) lists what the signed-in runs showed, what is still open and what to try next.
 
 Opt in with `--agy-version` (`-AgyVersion` on `build.ps1`). As with Muse, the image remembers the choice: the fallback order is the flag, then `POWBOX_AGY_VERSION` if exported, then what `powbox-agent:latest` was built with (its `powbox.agy.version` label), then `none`.
 

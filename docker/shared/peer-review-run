@@ -341,10 +341,10 @@
 # checkout is shared and that file changes are out of scope. The maintainer
 # accepts that: an orchestrator sees a diff or a commit a review round left
 # behind.
-# NOT YET RUN SIGNED IN in this form: the flag was only seen to be accepted
-# beside `--settings`, and `command(*)` was seen to work as an allow rule only
-# with the CLI's terminal sandbox on, and as a deny rule with it off. Whether
-# a deny rule still refuses under the flag was not observed either.
+# Run signed in on 1.6.1 in this form: a review of a real branch completed,
+# a deny rule still refused the file-writing tool under the flag, and
+# `command(*)` alone allowed a command without it. Such a review took about a
+# fifth of a small plan's weekly allowance.
 # Known residuals:
 #   - Anything a shell command can do in the checkout, since no rule refuses
 #     one. (Under the narrow list `git diff --output=f` already wrote a file,
@@ -355,11 +355,11 @@
 #   - Whether the user's saved `permissions` lists are merged with this file's
 #     or replaced by them is untested; if merged, a saved deny rule would
 #     outrank this file's allow and hobble a review.
-#   - Whether a headless run loads the reviewed tree's own `.agents/`
-#     customizations (rules, hooks) is untested. The CLI asks an interactive
-#     session whether a folder is trusted; a headless run in a folder nobody
-#     trusted was seen to start and reach the API without that question, so
-#     the adapter names no trusted folder.
+#   - A headless run loads the reviewed tree's own `.agents/` rules, so a
+#     branch can steer its own review; whether it runs hooks from there is
+#     untested. The CLI asks an interactive session whether a folder is
+#     trusted; a headless run in a folder nobody trusted starts without that
+#     question, so the adapter names no trusted folder.
 #   - The signed-in user's own `~/.gemini` rules reach the reviewer.
 # The CLI can also read prompts on stdin (`--input-format stream-json`); that
 # route is not taken because it could not be exercised signed out. The prompt
@@ -1827,11 +1827,11 @@ build_cmd_muse() {
 #   --dangerously-skip-permissions   "Auto-approve all tool permission
 #                       requests", in the CLI's words. Without it an action no
 #                       rule in the settings file decides needs an approval,
-#                       and a headless run ends there. Whether a deny rule
-#                       still refuses under it was not observed. This is the
-#                       maintainer's choice for a developer's tool: a review
-#                       is restrained by its prompt, and an orchestrator sees
-#                       a diff or a commit that a round left behind.
+#                       and a headless run ends there. A deny rule still
+#                       refuses under it. This is the maintainer's choice for
+#                       a developer's tool: a review is restrained by its
+#                       prompt, and an orchestrator sees a diff or a commit
+#                       that a round left behind.
 # AGY_CLI_DISABLE_AUTO_UPDATE keeps a review from replacing the binary under a
 # sibling review; it rides as an `env` prefix, which execs in place.
 readonly AGY_PROMPT_MAX_BYTES=120000

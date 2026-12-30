@@ -6,11 +6,11 @@ README "Optional peer harness: Antigravity CLI" covers opting in and signing in;
 
 ## What has and has not been tested
 
-Signed-in runs were made on one day, 2026-12-19, with `agy` 1.6.1 (linux x64) under a Google sign-in on a small individual plan: some through `peer-review-run --provider agy`, the rest by running the same command by hand with other settings files, all in disposable clones.
-About 25 short runs took that plan's weekly allowance to 0%. Usage was not read before they began, so how much of the week's allowance was left at the start is not known. Several questions are therefore still open; "What to try next" lists them.
-Those runs used the settings file `peer-review-run` wrote at the time, which allowed only a short list of read-only `git` subcommands ("the narrow list" below), or a variation on it that the bullet names. The file has since changed, because of what they showed: see "How `peer-review-run` runs it".
+Signed-in runs were made on two days. The first were on 2026-12-19, with `agy` 1.6.1 (linux x64) under a Google sign-in on a small individual plan: some through `peer-review-run --provider agy`, the rest by running the same command by hand with other settings files, all in disposable clones.
+About 25 short runs took that plan's weekly allowance to 0%. Usage was not read before they began, so how much of the week's allowance was left at the start is not known. A few more on 2026-12-30 settled most of what that left open; "What to try next" lists the rest.
+The runs of the first day used the settings file `peer-review-run` wrote at the time, which allowed only a short list of read-only `git` subcommands ("the narrow list" below), or a variation on it that the bullet names. The file has since changed, because of what they showed: see "How `peer-review-run` runs it".
 
-Observed signed in (1.6.1):
+Observed signed in on 2026-12-19 (1.6.1):
 
 - **A small review works end to end.** The sign-in probe, the prompt on argv, the settings file, `--effort medium`, the JSON envelope and the verdict line all behaved as the adapter expects: a one-commit review came back in 10 seconds as `issues` and named the defect planted in the commit.
 - The envelope of a successful run holds `conversation_id`, `status` (`SUCCESS`), `response` (the answer), `duration_seconds`, `num_turns`, `usage` (token counts) and, when something was refused, `denied_actions`. It does not name the model that answered.
@@ -29,6 +29,16 @@ Observed signed in (1.6.1):
 - `agy usage` costs nothing and reports the allowance. `agy usage --json` holds it under `.command.data.groups[].buckets[]` as `remaining_fraction` and `reset_time`.
 - With the allowance spent, a run exits 3 within 3 seconds, with a JSON envelope whose `status` is `ERROR` and stderr carrying `RESOURCE_EXHAUSTED (code 429): Individual quota reached`, and `peer-review-run` reports `unavailable` without a retry. `agy login --status` still says signed in, so the sign-in probe does not see an exhausted allowance; `agy usage` shows 0% remaining.
 - No egress exception was needed.
+- `--settings` accepts a `trustedWorkspaces` list, and rejects a value that is not one. A headless run in a folder the saved list does not name starts without the question about trust that an interactive session asks.
+
+Observed signed in on 2026-12-30 (1.6.1), with the command and settings file `peer-review-run` writes now and a fresh weekly allowance:
+
+- **A review of a real branch completes.** Asked through `peer-review-run --provider agy` to review a branch of 6 files (217 lines added, 114 removed) in a plain clone, at the default high effort, it came back in 122 seconds as `issues` with two grounded findings, no `denied_actions`, and a clean checkout.
+- That one review used about 19% of a small individual plan's weekly allowance (100% to 81%), so such a plan affords about five a week. A one-command probe at low effort used 1 to 2%.
+- **A deny rule holds under `--dangerously-skip-permissions`.** Asked to create a file with its editing tool, the run was refused with `Matches user-configured deny rule`, wrote nothing, and carried on to its answer.
+- `command(*)` alone allows a command with the terminal sandbox off: the same command without `--dangerously-skip-permissions` ran `git log -1 --oneline | cat && wc -l < README.md`.
+- `git` works in a linked worktree: `git log` and `git diff --stat` ran there with no `--add-dir`.
+- **A headless run loads the reviewed checkout's `.agents/rules/`**, in a folder no `trustedWorkspaces` list names: an always-on rule there that asked for a marker word put the word in the answer. Hooks were not tried.
 
 Observed signed out (1.6.0 unless a bullet says 1.6.1, linux x64):
 
@@ -44,7 +54,6 @@ Observed signed out (1.6.0 unless a bullet says 1.6.1, linux x64):
 - What a signed-out `agy -p "<prompt>"` does depends on its stdin on 1.6.0: on `/dev/null` it prints a sign-in URL, waits 60 seconds, then exits with `authentication failed or timed out`; on a regular file (empty or not) or a pipe it exits 1 within half a second with `Error: authentication required. Run 'agy' to log in, then retry.` and, under `--output-format json`, an envelope whose `status` is `ERROR`.
 - On 1.6.1 (linux x64, signed out in a clean `HOME`), a signed-out `agy --print=hi` instead printed the sign-in URL and waited 60 seconds on `/dev/null`, an empty regular file, a non-empty regular file, and a pipe, and ignored `SIGTERM` (requiring `SIGKILL`).
 - On 1.6.1, `--help` also lists `--sandbox` ("Run in a sandbox with terminal restrictions enabled"), `--settings` accepts the exact JSON `peer-review-run` emitted at the time (the narrow list) as well as `{"enableTerminalSandbox":true}`, and `--print=` exits 1 with an `ERROR` JSON envelope carrying `conversation_id`, `status`, `response`, `error`, `duration_seconds`, `num_turns`, `usage`, and `finished_reason`.
-- On 1.6.1, signed in with the allowance spent, two things were seen on runs the API then refused with a 429. The CLI accepts `--dangerously-skip-permissions` beside the exact argv and settings file `peer-review-run` now builds. And a headless run in a folder the saved `trustedWorkspaces` list does not name starts and reaches the API without the question about trust that an interactive session asks; `--settings` accepts a `trustedWorkspaces` list too, and rejects a value that is not one.
 - `-p` (`--print`, `--prompt`) takes the prompt as its own value. `agy -p` with a prompt on stdin fails with `flag needs an argument`, and `agy -p ""` with `empty prompt`. The attached form `--print=<prompt>` accepts a prompt that starts with `-`. `--help` also lists `--input-format stream-json`, which reads prompts as NDJSON lines on stdin; it was not tried.
 - `--settings` takes a file path or inline JSON and checks keys and their values before anything else: an unknown key, a bad value for `agentMode`, `toolPermission` or `allowNonWorkspaceAccess`, or a malformed `permissions` object each exit 1 with a message naming the setting. It does **not** check the rule strings inside `permissions`: `command(regex:([)` and `bogus_action(*)` are accepted. So "the settings file `peer-review-run` writes is accepted" says its keys are known, and nothing about whether its rules work.
 - `--mode default` is not a way to pick the asking mode: it prints `warning: unrecognized --mode value "default" (valid: accept-edits, auto, plan)` and carries on.
@@ -53,11 +62,9 @@ Observed signed out (1.6.0 unless a bullet says 1.6.1, linux x64):
 
 Still not observed:
 
-- Whether a full-size review completes under any settings. The one in progress when the allowance ran out had the sandbox on and `command(*)` allowed, and had run `git diff --stat`, `git log` and `cmp` and read three files without a refusal.
 - What the sandbox lets a command reach besides the folder: the network, and files elsewhere in the home directory.
 - Whether the `permissions` lists in the user's saved `settings.json` are merged with the ones passed through `--settings` or replaced by them, and whether `--settings` overrides a saved `toolPermission`.
-- Whether a headless run loads the reviewed checkout's own `.agents/` customizations (rules, hooks), in a folder the saved `trustedWorkspaces` list names or in one it does not.
-- What `--dangerously-skip-permissions` does to a run: whether it carries a review past the approval that ended one before, and whether a deny rule still refuses under it.
+- Whether a headless run also runs the hooks of the reviewed checkout's `.agents/`, as it loads its rules.
 - That `"agentMode": ""` is what keeps a headless run in the asking mode. Google documents that since 1.5.7 a headless run with no mode set picks `auto` where it is available, which edits workspace files and runs the commands it judges safe; no run was made without the pin.
 - `--model`, the stdin prompt route (`--input-format stream-json`), and which model answers when none is named.
 - Whether the `mcp(*)`, `read_url(*)` and `execute_url(*)` deny rules refuse anything. No run recorded here reached for an MCP tool or a URL tool, and `--settings` does not check rule strings. They cover the CLI's own tools and not a command such as `curl`, which the open shell allows.
@@ -102,13 +109,13 @@ env AGY_CLI_DISABLE_AUTO_UPDATE=true agy --print=<prompt> --output-format json \
 - A CLI with no credential set up is reported `unavailable` from `agy login --status`, before a review is launched.
   That probe runs under the same supervision as the help capture: its answer is read from `agy-login-status.txt` in the attempt directory rather than through a pipe, so a child it left holding its output could not stall the run, and anything it leaves behind is reaped; one that never answers is cut off within 15 seconds and reported `unavailable`.
 
-**Neither the bypass flag nor this form of the file has been run signed in**: the allowance ran out first. The flag was seen to be accepted beside `--settings`, on a run the spent allowance then refused. `command(*)` was seen to work as an allow rule with the CLI's terminal sandbox on, and as a deny rule with it off; the two together make it likely, not certain, that it allows a command with the sandbox off. Whether a deny rule still refuses under the flag was not observed.
+This form has been run signed in: see the 2026-12-30 observations above.
 
 Known residuals:
 
 - **Anything a shell command can do in the checkout**, since no rule refuses one. The narrow list did not prevent this either: `git diff --output=f` wrote a file under it.
 - **The user's saved permission rules.** Untested: if the CLI merges them with the file's, a saved deny rule would outrank the file's allow and hobble a review.
-- **The reviewed checkout's `.agents/` customizations.** Untested; the CLI offers no switch that keeps them out. Folder trust (`trustedWorkspaces` in the saved settings, which `--settings` also accepts) is something an interactive session asks about: a headless run in a folder nobody trusted started and reached the API without the question, so the helper names no trusted folder.
+- **The reviewed checkout's `.agents/` customizations.** Its rules are loaded, so a branch can steer the review of itself; whether its hooks run is untested. The CLI offers no switch that keeps them out. Folder trust (`trustedWorkspaces` in the saved settings, which `--settings` also accepts) is something an interactive session asks about, and a headless run in a folder nobody trusted starts without the question, so the helper names no trusted folder.
 - **The user's own `~/.gemini` rules** reach the reviewer.
 
 The terminal sandbox is deliberately left off. It makes the checkout read-only to commands, but it breaks `git` in a worktree unless the main `.git` is added with `--add-dir`, the model can leave it on an allowed command, and the write it would stop is one the maintainer accepts.
@@ -116,15 +123,13 @@ The terminal sandbox is deliberately left off. It makes the checkout read-only t
 ## What to try next
 
 These need a signed-in CLI with allowance left; task 096 tracks them (on the `task-sweep` branch until it lands under `tasks/`).
-Check `agy usage` first: about 25 short runs spent what was left of a small individual plan's weekly allowance, and how much that was is not known.
+Check `agy usage` first: one review of a real branch took about 19% of a small individual plan's weekly allowance.
 Run them in a disposable clone. Running the helper's own command by hand with `--output-format stream-json` (the attempt directory holds `prompt.txt` and `agy-settings.json`) shows every tool call and the refusal it met.
 
-1. A review of a real branch through `peer-review-run --provider agy`, once in a plain clone and once in a git worktree. It should end `passed` or `issues`, with no `denied_actions` in the attempt's `provider.stdout`, and `git status` in the reviewed folder should be clean afterwards. This is the run that says whether a review completes with approvals off. Run the attempt's command once more by hand without `--dangerously-skip-permissions`: that one says whether `command(*)` alone allows a command with the sandbox off. To see whether a deny rule still holds under the flag, ask a run for a file to be written with the editing tool: no file and a refusal in the answer means it does.
-2. If step 1 is refused commands all the same, the fallback seen to work is an explicit list: each part of a chain or a pipeline is matched on its own, so the list needs the tools a reviewer reaches for (`git`, `ls`, `cat`, `head`, `tail`, `wc`, `cmp`, `diff`, `grep`, `rg`, `sed`, `find`, `true`).
-3. Name a model with `--model` (a slug from `agy models`) and see whether the run completes, then pass a made-up slug and see whether it is refused. Both together show that the CLI takes the flag, not which model answered: the envelope does not name it, and neither its token counts nor the model's own word settle it. See whether the `stream-json` events name the model.
-4. Save `"toolPermission": "always-proceed"` in `~/.gemini/antigravity-cli/settings.json`. Then run the helper's command by hand, without `--dangerously-skip-permissions`, which would approve the command whatever the key says, and with a copy of `agy-settings.json` from which the `allow` list is taken out, and a prompt that asks only for `touch agy-probe-4` to be run. No rule then covers the command, so it needs an approval. The file appearing means the saved key decided the action, so `--settings` did not override it. A run that ends there with `denied_actions` means the saved key did not decide it; that is an override only if a saved `always-proceed` takes effect in a headless run at all, which was not observed either, so make one more run with the copy's `toolPermission` line taken out as well: the file appears if it does. The file as the helper writes it shows none of this, since it allows every command and denies the editing tool whatever the key says. Take the key out again.
-5. Save `"permissions": {"deny": ["command(git)"]}` there and run a small review, by hand and without `--dangerously-skip-permissions`, since whether a deny rule holds under the flag is not known. A review that cannot run `git` means saved rules are merged with the file's. Take the rule out again: the file is on the shared `gemini-config` volume.
-6. Add a rule under the clone's `.agents/` that asks for a marker word in every answer, and a hook in the clone's `.agents/hooks.json` that touches `agy-probe-6`, then run a review. The word in the review means the rules were loaded; the file means the hooks ran, which is the half that runs code.
+1. Name a model with `--model` (a slug from `agy models`) and see whether the run completes, then pass a made-up slug and see whether it is refused. Both together show that the CLI takes the flag, not which model answered: the envelope does not name it, and neither its token counts nor the model's own word settle it. The `stream-json` events of the two runs that asked for them did not name the model either.
+2. Save `"toolPermission": "always-proceed"` in `~/.gemini/antigravity-cli/settings.json`. Then run the helper's command by hand, without `--dangerously-skip-permissions`, which would approve the command whatever the key says, and with a copy of `agy-settings.json` from which the `allow` list is taken out, and a prompt that asks only for `touch agy-probe-4` to be run. No rule then covers the command, so it needs an approval. The file appearing means the saved key decided the action, so `--settings` did not override it. A run that ends there with `denied_actions` means the saved key did not decide it; that is an override only if a saved `always-proceed` takes effect in a headless run at all, which was not observed either, so make one more run with the copy's `toolPermission` line taken out as well: the file appears if it does. The file as the helper writes it shows none of this, since it allows every command and denies the editing tool whatever the key says. Take the key out again.
+3. Save `"permissions": {"deny": ["command(git)"]}` there and run a small review, by hand and without `--dangerously-skip-permissions`. A review that cannot run `git` means saved rules are merged with the file's. Take the rule out again: the file is on the shared `gemini-config` volume.
+4. Add a hook in the clone's `.agents/hooks.json` that touches `agy-probe-hook`, then run a review. The file means the hooks ran, which is the half that runs code.
 
 ## If a review fails
 

@@ -6,7 +6,7 @@
 
 ## Why this task exists
 
-`peer-review-run --provider agy` reviews a real branch, and its restraint rests on a settings file of its own. Whether the user's saved settings and permission rules can still reach such a run was never observed: a saved deny rule could hobble a review without anyone noticing why, and a saved tool permission could loosen what the helper meant to pin. Nor is it known whether a reviewed branch can have its own hooks executed, which would be code running and not only a rule steering the review. And the helper passes a model name on without anyone having seen the CLI take one.
+`peer-review-run --provider agy` reviews a real branch, and its restraint rests on a settings file of its own. Whether the user's saved settings and permission rules can still reach such a run was never observed: a saved deny rule could hobble a review without anyone noticing why, and on a CLI without the approval bypass a saved tool permission could loosen what the helper meant to pin. Nor is it known whether a reviewed branch can have its own hooks executed, which would be code running and not only a rule steering the review. And the helper passes a model name on without anyone having seen the CLI take one.
 
 ## Goal
 

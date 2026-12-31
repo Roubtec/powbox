@@ -8,11 +8,21 @@ AGENT_CONFIG_DIR="${AGENT_CONFIG_DIR:?AGENT_CONFIG_DIR must be set}"
 # subdirectory /home/node/.agent-container/<agent>.
 AGENT_SEED_DIR="${AGENT_SEED_DIR:-/home/node/.agent-container}"
 
+# The two config.toml edits below stage their temporary BESIDE the file, never in
+# /tmp: the codex-config volume is shared by every powbox container, and `mv` from
+# another filesystem removes the destination and copies into it, so a peer starting at
+# the same moment could read a partial file and write it back, or fail its own `mv` and
+# end its startup. They take no lock: every start makes these same two edits and no
+# others, so a peer's edit that this start overwrites is one it makes as well. What remains is a
+# writer that takes no part in this (Codex itself, an editor) saving between an edit's
+# read and its rename, whose change is then lost.
 ensure_table_array_setting() {
 	local file="$1" table="$2" key="$3" values="$4"
 
+	# Append mode creates the file without truncating one a peer container has just
+	# put there.
 	if [ ! -f "$file" ]; then
-		: >"$file"
+		: >>"$file"
 	fi
 
 	local block table_header tmp
@@ -20,7 +30,7 @@ ensure_table_array_setting() {
 ${values}
 ]"
 	table_header="[${table}]"
-	tmp="$(mktemp)"
+	tmp="$(mktemp "$file.XXXXXX")"
 
 	awk -v block="$block" -v table_header="$table_header" -v key="$key" '
 		BEGIN {
@@ -75,7 +85,7 @@ replace_config_string() {
 	fi
 
 	local tmp
-	tmp="$(mktemp)"
+	tmp="$(mktemp "$file.XXXXXX")"
 	# Literal (non-regex) replacement: awk index/substr avoids sed treating
 	# metacharacters in $old/$new (. * [ ] / & \ ...) as regex or replacement
 	# syntax. Values are passed via the environment so awk does not interpret

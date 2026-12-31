@@ -119,7 +119,7 @@ pg-dev-up check 2>/dev/null | grep -q "^postgres (PostgreSQL) 19\."
 # it.
 command -v podman >/dev/null
 command -v docker >/dev/null
-XDG_RUNTIME_DIR=/tmp podman-compose --version | grep -qx "podman-compose version 1.6.0"
+XDG_RUNTIME_DIR=/tmp podman-compose --version | grep -Fqx "podman-compose version 1.6.0"
 for t in newuidmap newgidmap fuse-overlayfs slirp4netns pasta crun catatonit; do command -v "$t" >/dev/null; done
 [ -x /usr/lib/podman/netavark ] && [ -x /usr/lib/podman/aardvark-dns ]
 command -v seed-image-store.sh >/dev/null

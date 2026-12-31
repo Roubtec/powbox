@@ -430,8 +430,8 @@ statusline_seed_step() {
 (statusline_seed_step) || true
 
 # --- Instruction file and settings.json ----------------------------------------
-# One transaction under one lock (task 002j): the epoch check, the instruction
-# render, the settings merge and the epoch stamp. settings.json is why the lock
+# One transaction under one lock (task 002j): the epoch check, the settings merge,
+# the instruction render and the epoch stamp. settings.json is why the lock
 # exists. It holds the user's own keys, and two starts merging it at once used to
 # leave it empty or garbled for every container. The instruction file and
 # .instruction-epoch hold nothing of the user's and are rewritten by the next start
@@ -442,8 +442,9 @@ statusline_seed_step() {
 #
 # A held lock defers this step (see seed_lock), although a missing merge is not
 # cosmetic the way a stale statusline is: the holder is doing this same work, the
-# step runs again on every start, and nobody ever sees a half-written settings.json. The
-# lock is separate from STATUSLINE_LOCK so that neither step can hold up the other.
+# step runs again on every start, and nobody ever sees a half-written settings.json.
+# The lock is separate from STATUSLINE_LOCK so that neither step can hold up the
+# other.
 SETTINGS_FILE="$AGENT_CONFIG_DIR/settings.json"
 SETTINGS_LOCK="$AGENT_CONFIG_DIR/.powbox-settings.lock"
 # The statusLine key wins over the user's value: the image re-asserts it each start.
@@ -531,12 +532,12 @@ instructions_settings_step() {
 	settings_seed
 	# envsubst needs literal ${VAR} names, not shell-expanded values
 	# shellcheck disable=SC2016
-	if envsubst '${AGENT_NAME} ${AGENT_AUTONOMY_FLAG} ${AGENT_CONFIG_DIR} ${AGENT_PEERS}' \
-		<"$tmpl" >"$AGENT_CONFIG_DIR/${AGENT_INSTRUCTION_FILE:?}"; then
-		echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
-	else
+	envsubst '${AGENT_NAME} ${AGENT_AUTONOMY_FLAG} ${AGENT_CONFIG_DIR} ${AGENT_PEERS}' \
+		<"$tmpl" >"$AGENT_CONFIG_DIR/${AGENT_INSTRUCTION_FILE:?}" || {
 		echo "Warning: could not write $AGENT_CONFIG_DIR/$AGENT_INSTRUCTION_FILE." >&2
-	fi
+		return 0
+	}
+	echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
 }
 
 # The same call form as the statusline step, for the reasons invariant B gives: no

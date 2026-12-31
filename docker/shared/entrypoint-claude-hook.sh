@@ -46,6 +46,29 @@ seed_lock() {
 	return 1
 }
 
+# Seed the default key bindings, only where nothing exists at the destination.
+# The file is the user's from then on: `bindings` is an array, which a jq deep
+# merge would replace wholesale, so an existing file is never merged
+# into. A hard link publishes it because `ln` refuses an existing name and
+# readers in peer containers on the shared volume never see a partial file.
+# Best-effort: call it as `seed_keybindings || true`.
+seed_keybindings() {
+	local src="$AGENT_SEED_DIR/keybindings-defaults.json"
+	local dst="$AGENT_CONFIG_DIR/keybindings.json"
+	local tmp
+	[ -f "$src" ] || return 0
+	# -L as well: a dangling symlink is someone's choice, not an absence.
+	if [ -e "$dst" ] || [ -L "$dst" ]; then
+		return 0
+	fi
+	tmp="$(mktemp "$dst.XXXXXX")" || return 0
+	if ! { cp "$src" "$tmp" && chmod 644 "$tmp" && ln -T "$tmp" "$dst"; } 2>/dev/null &&
+		[ ! -e "$dst" ] && [ ! -L "$dst" ]; then
+		echo "Warning: could not seed $dst; Claude keeps its built-in key bindings." >&2
+	fi
+	rm -f "$tmp"
+}
+
 # Host config is intentionally not seeded; the container grows its own Claude ecosystem
 # (plugins, settings, sessions, projects) independent of the host. Only the image-baked
 # statusline and instruction file below are applied.
@@ -558,6 +581,10 @@ instructions_settings_step() {
 		echo "Warning: could not write $AGENT_CONFIG_DIR/$AGENT_INSTRUCTION_FILE." >&2
 		return 0
 	}
+	# Ctrl+Enter makes a new line. Terminals that report modified keys would
+	# otherwise trigger Claude Code's "send now" with it, while the rest (and
+	# anything behind tmux) send a line feed, which is already a new line.
+	seed_keybindings || true
 	echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
 }
 

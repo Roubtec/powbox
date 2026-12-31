@@ -14,26 +14,36 @@ AGENT_SEED_DIR="${AGENT_SEED_DIR:-/home/node/.agent-container}"
 # at a stub dir and exercise the marker-gating without root-writable paths.
 POWBOX_BOOT_BIN="${POWBOX_BOOT_BIN:-/usr/local/bin}"
 
-# Merge two JSON files (jq deep merge: base * overlay) into dst.
-# Best-effort: logs a warning and leaves dst untouched on any failure.
-merge_json_files() {
-	local base="$1" overlay="$2" dst="$3"
-	local tmp="${dst}.tmp"
-	rm -f "$tmp"
-	if ! jq -e . "$base" >/dev/null 2>&1; then
-		echo "Warning: invalid JSON in $base; leaving $dst untouched." >&2
-		return
-	fi
-	if ! jq -e . "$overlay" >/dev/null 2>&1; then
-		echo "Warning: invalid JSON in $overlay; leaving $dst untouched." >&2
-		return
-	fi
-	if jq -s '.[0] * .[1]' "$base" "$overlay" >"$tmp"; then
-		mv "$tmp" "$dst"
-	else
-		echo "Warning: failed to merge $overlay into $dst; leaving existing settings untouched." >&2
-		rm -f "$tmp"
-	fi
+# Seconds a seeding step waits for a peer container that holds its lock (see
+# seed_lock). Each transaction is a handful of process spawns on small files, so an
+# honest holder releases in milliseconds and 2s leaves two orders of magnitude of
+# headroom — while this wait sits on the SYNCHRONOUS startup path, so it is also the
+# most a peer frozen mid-transaction (`docker pause`, a stopped process) can add per
+# step. Overridable so the suite need not sit out the default.
+SEED_LOCK_WAIT="${POWBOX_SEED_LOCK_WAIT:-2}"
+[[ "$SEED_LOCK_WAIT" =~ ^[0-9]+([.][0-9]+)?$ ]] || SEED_LOCK_WAIT=2
+
+# seed_lock <lockfile> <what> — take <lockfile> on fd 9 for the rest of the calling
+# step, whose subshell releases it on exit, whatever ends it. Non-zero ONLY when a
+# peer still holds it after SEED_LOCK_WAIT, and the step then changes nothing this
+# start: a peer is demonstrably mid-transaction, which is exactly when proceeding
+# would race it, and the next start re-decides from whatever the holder left. A lock
+# that is merely UNAVAILABLE — no flock binary, a lockfile that cannot be opened, a
+# filesystem refusing flock(2) — proceeds unlocked instead, exactly as before the
+# lock existed: no peer is known to be present, and skipping there would not defer
+# <what> by one start but disable it for good on that image or volume.
+seed_lock() {
+	local rc=0
+	command -v flock >/dev/null 2>&1 || return 0
+	{ exec 9>>"$1"; } 2>/dev/null || return 0
+	# -E gives the timeout its own status, so flock failing outright (ENOLCK, an
+	# unknown option) reads as "unavailable" rather than as "held".
+	flock -E 75 -w "$SEED_LOCK_WAIT" 9 2>/dev/null || rc=$?
+	[ "$rc" -ne 0 ] || return 0
+	exec 9>&-
+	[ "$rc" -eq 75 ] || return 0
+	echo "Note: another container held $1 for over ${SEED_LOCK_WAIT}s, so $2 left as found this start." >&2
+	return 1
 }
 
 # Host config is intentionally not seeded; the container grows its own Claude ecosystem
@@ -96,7 +106,7 @@ IMAGE_EPOCH=$(cat "$AGENT_SEED_DIR/build-epoch" 2>/dev/null || echo 0)
 #      file, no settings.json, no CMD — over a cosmetic asset. The fork costs
 #      nothing but itself, because the step's entire product is on disk: no
 #      variable it sets is read below (IMAGE_EPOCH is, but it is assigned above,
-#      at line 55, and the step only reads it). Out of reach of both halves: a
+#      and the step only reads it). Out of reach of both halves: a
 #      PARSE error in this file, which bash rejects before the step ever runs;
 #      the guard for that is `bash -n` and the linter, not this structure.
 #
@@ -118,14 +128,6 @@ STATUSLINE_SOURCE="Roubtec/powbox#docker/claude/agent-container/statusline-comma
 # seed-claude-plugins.sh's .powbox-plugin-bootstrap.lock, so every container locks
 # the same inode.
 STATUSLINE_LOCK="$AGENT_CONFIG_DIR/.powbox-statusline.lock"
-# Seconds to wait for a peer that holds it. The transaction is a handful of
-# process spawns on a sub-kilobyte file, so an honest holder releases it in
-# milliseconds and 2s leaves two orders of magnitude of headroom — while this
-# wait sits on the SYNCHRONOUS startup path, so it is also the most a peer frozen
-# mid-transaction (`docker pause`, a stopped process) can add to this start.
-# Overridable so the suite need not sit out the default.
-STATUSLINE_LOCK_WAIT="${POWBOX_STATUSLINE_LOCK_WAIT:-2}"
-[[ "$STATUSLINE_LOCK_WAIT" =~ ^[0-9]+([.][0-9]+)?$ ]] || STATUSLINE_LOCK_WAIT=2
 
 # Prints the file's sha256, or nothing when it cannot be computed (unreadable
 # file, or an image without coreutils' sha256sum). Every call site is a bare
@@ -372,35 +374,11 @@ seed_statusline() {
 	# and it binds only publishers that hold it. It remains reachable against a
 	# peer running a pre-lock hook (the rollout window: the rebuild that ships
 	# the lock races images that take none), and on a start whose lock was
-	# unavailable, which proceeds unlocked by design (see statusline_lock). Same
+	# unavailable, which proceeds unlocked by design (see seed_lock). Same
 	# self-announcing, delete-to-recover outcome as above.
 	if ! statusline_write_marker "$body"; then
 		rm -f "$STATUSLINE_MARKER" 2>/dev/null
 	fi
-}
-
-# statusline_lock — take STATUSLINE_LOCK on fd 9 for the rest of the step, whose
-# subshell (invariant B) releases it on exit, whatever ends it. Non-zero ONLY when
-# a peer still holds it after STATUSLINE_LOCK_WAIT, and the step then changes
-# nothing this start: a peer is demonstrably mid-transaction, which is exactly
-# when proceeding would race it, and the next start re-decides from whatever the
-# holder left. A lock that is merely UNAVAILABLE — no flock binary, a lockfile
-# that cannot be opened, a filesystem refusing flock(2) — proceeds unlocked
-# instead, exactly as before the lock existed: no peer is known to be present,
-# and skipping there would not defer the statusline by one start but disable it
-# for good on that image or volume.
-statusline_lock() {
-	local rc=0
-	command -v flock >/dev/null 2>&1 || return 0
-	{ exec 9>>"$STATUSLINE_LOCK"; } 2>/dev/null || return 0
-	# -E gives the timeout its own status, so flock failing outright (ENOLCK, an
-	# unknown option) reads as "unavailable" rather than as "held".
-	flock -E 75 -w "$STATUSLINE_LOCK_WAIT" 9 2>/dev/null || rc=$?
-	[ "$rc" -ne 0 ] || return 0
-	exec 9>&-
-	[ "$rc" -eq 75 ] || return 0
-	echo "Note: another container held $STATUSLINE_LOCK for over ${STATUSLINE_LOCK_WAIT}s, so $STATUSLINE_DST was left as found this start." >&2
-	return 1
 }
 
 # statusline_seed_step — the entire statusline decision. See invariant B: this
@@ -409,7 +387,7 @@ statusline_lock() {
 statusline_seed_step() {
 	local epoch want have
 	[ -f "$STATUSLINE_SRC" ] || return 0
-	statusline_lock || return 0
+	seed_lock "$STATUSLINE_LOCK" "$STATUSLINE_DST was" || return 0
 	if [ ! -e "$STATUSLINE_DST" ] && [ ! -L "$STATUSLINE_DST" ]; then
 		seed_statusline
 		return 0
@@ -451,54 +429,128 @@ statusline_seed_step() {
 
 (statusline_seed_step) || true
 
-AGENT_TMPL="$AGENT_SEED_DIR/agent.md.tmpl"
-if [ -f "$AGENT_TMPL" ]; then
-	VOLUME_EPOCH=$(cat "$AGENT_CONFIG_DIR/.instruction-epoch" 2>/dev/null || echo 0)
-	[[ "$VOLUME_EPOCH" =~ ^[0-9]+$ ]] || VOLUME_EPOCH=0
-	if [ "$IMAGE_EPOCH" -ge "$VOLUME_EPOCH" ]; then
-		# envsubst needs literal ${VAR} names, not shell-expanded values
-		# shellcheck disable=SC2016
-		envsubst '${AGENT_NAME} ${AGENT_AUTONOMY_FLAG} ${AGENT_CONFIG_DIR} ${AGENT_PEERS}' \
-			<"$AGENT_TMPL" >"$AGENT_CONFIG_DIR/${AGENT_INSTRUCTION_FILE:?}"
+# --- Instruction file and settings.json ----------------------------------------
+# One transaction under one lock (task 002j): the epoch check, the instruction
+# render, the settings merge and the epoch stamp. settings.json is why the lock
+# exists. It holds the user's own keys, and two starts merging it at once used to
+# leave it empty or garbled for every container. The instruction file and
+# .instruction-epoch hold nothing of the user's and are rewritten by the next start
+# anyway; they share the lock because it costs them nothing and lets the epoch check
+# mean what it says when an older image starts beside a newer one. The file is still
+# written in place, so a reader can catch it half-written, and an unlocked start can
+# garble it until the next one.
+#
+# A held lock defers this step (see seed_lock), although a missing merge is not
+# cosmetic the way a stale statusline is: the holder is doing this same work, the
+# step runs again on every start, and nobody ever sees a half-written settings.json. The
+# lock is separate from STATUSLINE_LOCK so that neither step can hold up the other.
+SETTINGS_FILE="$AGENT_CONFIG_DIR/settings.json"
+SETTINGS_LOCK="$AGENT_CONFIG_DIR/.powbox-settings.lock"
+# The statusLine key wins over the user's value: the image re-asserts it each start.
+SETTINGS_OVERLAY="$AGENT_SEED_DIR/statusline-settings.json"
+# The opposite precedence: these fill only the keys the user has not set, because a
+# workflow preference such as respondToBashCommands must stay user-owned once set.
+SETTINGS_DEFAULTS="$AGENT_SEED_DIR/settings-defaults.json"
 
-		# Merge the statusLine key into settings.json (preserves all other keys).
-		STATUSLINE_JSON="$AGENT_SEED_DIR/statusline-settings.json"
-		SETTINGS_FILE="$AGENT_CONFIG_DIR/settings.json"
-		if [ -f "$STATUSLINE_JSON" ]; then
-			if [ -f "$SETTINGS_FILE" ]; then
-				merge_json_files "$SETTINGS_FILE" "$STATUSLINE_JSON" "$SETTINGS_FILE"
-			else
-				cp "$STATUSLINE_JSON" "$SETTINGS_FILE"
-			fi
+# settings_merge <seen> <new> — one read-merge-replace of SETTINGS_FILE, using the
+# two caller-made temporaries. 0 = replaced; 1 = could not, left as found; 2 = the
+# file changed since it was read, left as found; 3 = replaced a file that held text
+# but no settings object, and <seen> is now the only copy of that text.
+settings_merge() {
+	local seen="$1" new="$2" had=no broken=no rc=0
+	local -a layers=()
+	[ ! -f "$SETTINGS_DEFAULTS" ] || layers+=("$SETTINGS_DEFAULTS")
+	if [ -e "$SETTINGS_FILE" ] || [ -L "$SETTINGS_FILE" ]; then
+		# A directory, a dangling link or an unreadable file is not a broken
+		# settings file; nothing here can tell what it was meant to be.
+		[ -f "$SETTINGS_FILE" ] && cp "$SETTINGS_FILE" "$seen" 2>/dev/null || return 1
+		had=yes
+		# Exactly one object: two concatenated ones parse too, and are garbled.
+		jq -en '[inputs] | length == 1 and (.[0] | type == "object")' "$seen" >/dev/null 2>&1 || rc=$?
+		if [ "$rc" -eq 0 ]; then
+			layers+=("$seen")
+		elif [ "$rc" -ge 126 ]; then
+			# jq is missing or was killed, which says nothing about the file.
+			return 1
+		elif [ -s "$seen" ]; then
+			broken=yes
 		fi
-
-		# No-clobber default settings: fill only the keys the user has not set.
-		# Reuse the deep-merge helper with the operands SWAPPED (baked defaults
-		# as the base, the existing volume settings as the winning overlay) so a
-		# user override always survives. This is the OPPOSITE precedence from the
-		# statusLine seed above (which the image re-asserts each start); a workflow
-		# preference such as respondToBashCommands must stay user-owned once set.
-		SETTINGS_DEFAULTS_JSON="$AGENT_SEED_DIR/settings-defaults.json"
-		if [ -f "$SETTINGS_DEFAULTS_JSON" ]; then
-			if [ -f "$SETTINGS_FILE" ]; then
-				merge_json_files "$SETTINGS_DEFAULTS_JSON" "$SETTINGS_FILE" "$SETTINGS_FILE"
-			else
-				cp "$SETTINGS_DEFAULTS_JSON" "$SETTINGS_FILE"
-			fi
-		fi
-
-		# No baked Claude skills or workflows are seeded here anymore: powbox
-		# forfeited its Claude skills (enable-worktrees, session-learnings) and the
-		# wf-* dynamic workflows to Roubtec/agent-skills, so every Claude skill and
-		# workflow now arrives through the dev-skills@roubtec plugin channel
-		# (namespaced, e.g. /dev-skills:session-learnings, /dev-skills:wf-address-tasks;
-		# see seed-claude-plugins.sh below). Previously-seeded copies on the volume
-		# (marked .powbox-seeded, in-folder for skills / sidecar for workflows) are
-		# classified as orphans and retired by `agent-update-skills --prune` — the
-		# updater's orphan sweep runs even though the baked source dirs are gone.
-		echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
 	fi
-fi
+	[ ! -f "$SETTINGS_OVERLAY" ] || layers+=("$SETTINGS_OVERLAY")
+	jq -s 'reduce .[] as $layer ({}; . * $layer)' "${layers[@]}" >"$new" 2>/dev/null || return 1
+	# RESIDUAL GAP. The lock binds only the hooks that take it. Claude Code in a
+	# running container, an editor, and a container from an image older than the lock
+	# all write this file without it. This check catches such a write made since the
+	# read above; one landing between it and the rename is lost, because rename(2)
+	# has no conditional form. The other direction is not covered at all: such a
+	# writer can put back a copy it read before this rename, and drop what the merge
+	# added until the next start. The file is deliberately not taken out of the path
+	# first, as statusline_publish does: a running Claude that found no settings.json
+	# could write a new one holding only its own change.
+	if [ "$had" = yes ]; then
+		cmp -s "$seen" "$SETTINGS_FILE" || return 2
+	elif [ -e "$SETTINGS_FILE" ] || [ -L "$SETTINGS_FILE" ]; then
+		return 2
+	fi
+	mv -T "$new" "$SETTINGS_FILE" 2>/dev/null || return 1
+	[ "$broken" = no ] || return 3
+}
+
+# settings_seed — merge, starting over when an unlocked writer got in between. The
+# temporaries have unique names in the destination's directory, so no peer shares
+# them and the final rename is atomic; mktemp's 0600 is the mode the file keeps.
+settings_seed() {
+	local seen new="" rc=1
+	[ -f "$SETTINGS_OVERLAY" ] || [ -f "$SETTINGS_DEFAULTS" ] || return 0
+	seen="$(mktemp "$SETTINGS_FILE.powbox-replaced.XXXXXX" 2>/dev/null || true)"
+	[ -z "$seen" ] || new="$(mktemp "$SETTINGS_FILE.XXXXXX" 2>/dev/null || true)"
+	if [ -n "$new" ]; then
+		for _ in 1 2 3; do
+			rc=0
+			settings_merge "$seen" "$new" || rc=$?
+			[ "$rc" -eq 2 ] || break
+		done
+	fi
+	rm -f ${new:+"$new"} 2>/dev/null
+	if [ "$rc" -eq 3 ]; then
+		echo "Warning: $SETTINGS_FILE did not hold valid settings, so it was replaced with the image's defaults; its old text was saved as $seen." >&2
+		return 0
+	fi
+	rm -f ${seen:+"$seen"} 2>/dev/null
+	[ "$rc" -eq 0 ] || echo "Warning: could not merge the image's settings into $SETTINGS_FILE; left as found." >&2
+	return 0
+}
+
+instructions_settings_step() {
+	local tmpl="$AGENT_SEED_DIR/agent.md.tmpl" epoch
+	[ -f "$tmpl" ] || return 0
+	seed_lock "$SETTINGS_LOCK" "the instruction file and $SETTINGS_FILE were" || return 0
+	epoch=$(cat "$AGENT_CONFIG_DIR/.instruction-epoch" 2>/dev/null || echo 0)
+	[[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
+	[ "$IMAGE_EPOCH" -ge "$epoch" ] || return 0
+	settings_seed
+	# envsubst needs literal ${VAR} names, not shell-expanded values
+	# shellcheck disable=SC2016
+	if envsubst '${AGENT_NAME} ${AGENT_AUTONOMY_FLAG} ${AGENT_CONFIG_DIR} ${AGENT_PEERS}' \
+		<"$tmpl" >"$AGENT_CONFIG_DIR/${AGENT_INSTRUCTION_FILE:?}"; then
+		echo "$IMAGE_EPOCH" >"$AGENT_CONFIG_DIR/.instruction-epoch"
+	else
+		echo "Warning: could not write $AGENT_CONFIG_DIR/$AGENT_INSTRUCTION_FILE." >&2
+	fi
+}
+
+# The same call form as the statusline step, for the reasons invariant B gives: no
+# failure in here may end container startup.
+(instructions_settings_step) || true
+
+# No baked Claude skills or workflows are seeded here anymore: powbox forfeited its
+# Claude skills (enable-worktrees, session-learnings) and the wf-* dynamic workflows
+# to Roubtec/agent-skills, so every Claude skill and workflow now arrives through the
+# dev-skills@roubtec plugin channel (namespaced, e.g. /dev-skills:session-learnings,
+# /dev-skills:wf-address-tasks; see seed-claude-plugins.sh below). Previously-seeded
+# copies on the volume (marked .powbox-seeded, in-folder for skills / sidecar for
+# workflows) are classified as orphans and retired by `agent-update-skills --prune` —
+# the updater's orphan sweep runs even though the baked source dirs are gone.
 
 # The dev-skills@roubtec plugin (every Claude skill and wf-* workflow; task 015b
 # stopped baking the shared skills and the forfeit moved the rest) is

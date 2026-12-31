@@ -10,7 +10,7 @@ The cause is that `merge_json_files` writes through one fixed temporary name bes
 
 It needs no version skew. The block runs on every start whose image is at least as new as the volume, so two starts from the same image are enough. The 2026-12-31 task sweep reproduced it by running two copies of the hook against one scratch config directory: most simultaneous pairs left the file broken, empty or garbled as above, and some hooks exited non-zero. One after the other, they never did.
 
-The window is small. Starts 20 ms apart still failed some hooks but left the file valid, and starts 50 ms or more apart came through clean. So it takes containers launched together, by a script for example, and the reason to fix it is what it costs rather than how often it happens.
+The window is small. Starts 20 ms apart still failed some hooks but almost always left the file valid, and starts 50 ms or more apart came through clean. So it takes containers launched together, by a script for example, and the reason to fix it is what it costs rather than how often it happens.
 
 ## Goal
 

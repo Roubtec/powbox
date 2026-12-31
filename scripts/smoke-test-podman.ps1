@@ -266,7 +266,9 @@ if ($rc -ne 0) {
 # section 6). Boots the real entrypoint-core.sh the way the launcher's image-store
 # writer does, with --init as compose.shared.yml sets it, runs the shared phases in
 # scripts/smoke-test-podman-restart.bash, and SIGKILLs the outer container between
-# them, like a host crash. Needs /dev/net/tun like the nested half.
+# them, like a host crash. Needs /dev/net/tun like the nested half. It gets a network
+# of its own because the default bridge hands the container the host's resolver, which
+# the firewall blocks when it is a private or tailnet address (see the Bash twin).
 if (-not $haveTun) {
   Write-Host "Skipping the Podman restart probe: /dev/net/tun was not attached on this host."
   Write-Host "Smoke test (podman) passed."
@@ -301,7 +303,9 @@ function Wait-RestartReady([int]$Want) {
 
 try {
   Write-Host "Podman restart probe: booting entrypoint-core.sh in $restartName."
-  docker run -d --init --name $restartName @restartArgs `
+  docker network create $restartName | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Podman smoke test failed (restart probe): docker network create failed" }
+  docker run -d --init --name $restartName --network $restartName @restartArgs `
     --entrypoint /usr/local/bin/entrypoint-core.sh `
     -e AGENT_CONFIG_DIR=/tmp/powbox-smoke-agent `
     -e AGENT_SETUP_HOOK= `
@@ -331,5 +335,6 @@ try {
 }
 finally {
   docker rm -f $restartName 2>&1 | Out-Null
+  docker network rm $restartName 2>&1 | Out-Null
 }
 Write-Host "Smoke test (podman) passed."

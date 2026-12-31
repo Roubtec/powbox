@@ -431,9 +431,9 @@ Why the **trixie base** and not the alternatives:
 - **Podman is a Debian package, not a Node one** — its version is set by the OS
   release, *not* the Node tag. Bookworm = 4.3.1; trixie = 5.4.2. So the fix is the
   OS bump; the Node major version (24 vs 26) is orthogonal and buys nothing here.
-  We stay on **Node 24 (Active LTS)** → zero Node breaking changes. (Node 26 is
-  "Current", not LTS until 2026-10-28; revisit independently if a newer Node is
-  wanted for its own sake — it's a one-line `FROM` change.)
+  This migration therefore stayed on Node 24, the active LTS at the time. The base
+  moved to Node 26 later and for its own sake (task 091b), still on trixie, so
+  Podman did not change with it.
 - **Not apt-pinning trixie's Podman onto bookworm** — trixie's podman needs the
   t64/newer-glibc (2.41 vs bookworm 2.36) library set; pinning it would be a
   broken "frankendebian". Podman is *not* in bookworm-backports either.

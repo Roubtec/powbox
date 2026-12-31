@@ -122,7 +122,7 @@ The terminal sandbox is deliberately left off. It makes the checkout read-only t
 
 ## What to try next
 
-These need a signed-in CLI with allowance left; task 096 tracks them (on the `task-sweep` branch until it lands under `tasks/`).
+These need a signed-in CLI with allowance left; task 096 tracks them.
 Check `agy usage` first: one review of a real branch took about 19% of a small individual plan's weekly allowance.
 Run them in a disposable clone. Running the helper's own command by hand with `--output-format stream-json` (the attempt directory holds `prompt.txt` and `agy-settings.json`) shows every tool call and the refusal it met.
 

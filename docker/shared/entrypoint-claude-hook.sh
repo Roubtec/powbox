@@ -461,9 +461,9 @@ settings_is_object() {
 }
 
 # settings_merge <seen> <new> — one read-merge-replace of SETTINGS_FILE, using the
-# two caller-made temporaries. 0 = replaced; 1 = could not, left as found; 2 = the
-# file changed since it was read, left as found; 3 = replaced a file that held text
-# but no settings object, and <seen> is now the only copy of that text.
+# two caller-made temporaries. 0 = holds the merge; 1 = could not, left as found; 2 =
+# the file changed since it was read, left as found; 3 = replaced a file that held
+# text but no settings object, and <seen> is now the only copy of that text.
 settings_merge() {
 	local seen="$1" new="$2" had=no broken=no rc=0
 	local -a layers=()
@@ -487,9 +487,11 @@ settings_merge() {
 	# RESIDUAL GAP. The lock binds only the hooks that take it. Claude Code in a
 	# running container, an editor, and a container from an image older than the lock
 	# all write this file without it. Where there was no file, seed_link creates one
-	# without replacing any that has appeared, which leaves no gap. Where there was
-	# one, the comparison catches a write made since the read above, but one landing
-	# between it and the rename is lost, because rename(2) has no conditional form.
+	# without replacing any that has appeared, which leaves no gap, and `mv -n` stands
+	# in on a volume refusing hard links (see statusline_restore for how far it can be
+	# trusted). Where there was one, the comparison catches a write made since the read
+	# above, but one landing between it and the rename is lost, because rename(2) cannot
+	# compare. A merge that changes nothing, as on most starts, skips the rename.
 	# The other direction is not covered at all: such a writer can put back a copy it
 	# read before this rename, and drop what the merge added until the next start. The
 	# file is deliberately not taken out of the path first, as statusline_publish does:
@@ -497,12 +499,15 @@ settings_merge() {
 	# its own change.
 	if [ "$had" = yes ]; then
 		cmp -s "$seen" "$SETTINGS_FILE" || return 2
+		! cmp -s "$seen" "$new" || return 0
 	else
 		rc=0
 		seed_link "$new" "$SETTINGS_FILE" || rc=$?
-		# 1 is a volume refusing hard links. Going without settings there would last
-		# for good, so that one falls through to the rename, gap included.
 		[ "$rc" -eq 1 ] || return "$rc"
+		mv -nT "$new" "$SETTINGS_FILE" 2>/dev/null || true
+		[ -e "$new" ] || return 0
+		{ [ -e "$SETTINGS_FILE" ] || [ -L "$SETTINGS_FILE" ]; } && return 2
+		return 1
 	fi
 	mv -T "$new" "$SETTINGS_FILE" 2>/dev/null || return 1
 	[ "$broken" = no ] || return 3

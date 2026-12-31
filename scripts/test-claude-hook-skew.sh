@@ -1396,12 +1396,13 @@ st_no_leftovers() {
 
 # st_jq_peer <option-glob> — a jq stub body: before a call whose first option
 # matches, a writer that takes no lock replaces settings.json, as Claude Code or a
-# container from an older image would.
+# container from an older image would. Its statusLine is not the image's, so that
+# st_valid also shows which of the two wins.
 st_jq_peer() {
 	cat <<STUB
 case "\$1" in
 $1)
-	printf '{"mine":1,"respondToBashCommands":true,"peer":1}\n' >"\$ST_CFG/settings.json.peer"
+	printf '{"mine":1,"respondToBashCommands":true,"peer":1,"statusLine":{"command":"theirs"}}\n' >"\$ST_CFG/settings.json.peer"
 	mv "\$ST_CFG/settings.json.peer" "\$ST_CFG/settings.json"
 	;;
 esac
@@ -1440,7 +1441,8 @@ fi
 
 # --- Test 40: no file at first, one CREATED before the replace -> kept too ------
 # Once during the merge and once as the replacing command itself starts, after every
-# check the hook could make.
+# check the hook could make. That one twice: with hard links, and on a volume that
+# refuses them, where an `mv` replaces the `ln`.
 ST_BIN_PUBLISH="$WORK_ROOT/bin-st-publish"
 ST_PUBLISH_PEER_STUB="$(
 	cat <<'STUB'
@@ -1453,11 +1455,16 @@ STUB
 )"
 { sl_bin_with_stub "$ST_BIN_PUBLISH" mv "$ST_PUBLISH_PEER_STUB" &&
 	sl_add_stub "$ST_BIN_PUBLISH" ln "$ST_PUBLISH_PEER_STUB"; } || ST_JQ_OK=no
+ST_BIN_NOLINK="$WORK_ROOT/bin-st-nolink"
+# shellcheck disable=SC2016 # expanded by the stub, not here
+{ sl_bin_with_stub "$ST_BIN_NOLINK" mv "$ST_PUBLISH_PEER_STUB" &&
+	sl_add_stub "$ST_BIN_NOLINK" ln 'case "${!#}" in */settings.json) exit 1 ;; esac
+exec "$REAL" "$@"'; } || ST_JQ_OK=no
 if [ "$ST_JQ_OK" != yes ]; then
 	sk "settings created during the first seed: the writer's keys survive (no usable stub PATH here)"
 else
 	ST_BAD=""
-	for ST_BIN in "$ST_BIN_MERGE" "$ST_BIN_PUBLISH"; do
+	for ST_BIN in "$ST_BIN_MERGE" "$ST_BIN_PUBLISH" "$ST_BIN_NOLINK"; do
 		CFG="$(sl_new_cfg)"
 		SL_ENV=("ST_CFG=$CFG")
 		RC="$(sl_rc "$CFG" "$ST_SEED" "$ST_BIN")"
@@ -1533,6 +1540,15 @@ else
 		ok "settings merge cannot be written: file as found, noted, instruction file still refreshes"
 	else
 		no "settings merge cannot be written: file as found, noted, instruction file still refreshes (rc=$RC, stderr=$(cat "$CFG.stderr" 2>/dev/null))"
+	fi
+
+	# With nothing left to merge the same `mv` is never called, so nothing is noted.
+	RC="$(sl_rc "$CFG" "$ST_SEED")"
+	RC2="$(sl_rc "$CFG" "$ST_SEED" "$ST_BIN_NOMV")"
+	if [ "$RC" = 0 ] && [ "$RC2" = 0 ] && st_valid "$CFG" '.mine == 1' && [ ! -s "$CFG.stderr" ]; then
+		ok "settings already merged: the file is not replaced"
+	else
+		no "settings already merged: the file is not replaced (rc=$RC/$RC2, stderr=$(cat "$CFG.stderr" 2>/dev/null))"
 	fi
 fi
 

@@ -588,7 +588,7 @@ elseif ($podmanStageGate -eq 'skip') {
 }
 else {
   # The child self-skips one nested scenario at RUNTIME - the distroless (shell-less)
-  # Compose XFAIL reproduction, when its image cannot be pulled - which the parent
+  # Compose health check, when its image cannot be pulled - which the parent
   # cannot predict. Hand it a marker (like Stages 5/6): the child writes the reason
   # there and we surface it in the banner so the partial coverage is not hidden.
   $podmanMarker = New-TemporaryFile

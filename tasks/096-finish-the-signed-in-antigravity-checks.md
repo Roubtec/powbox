@@ -1,30 +1,39 @@
-# 096 — Finish the signed-in Antigravity checks and settle its review settings
+# 096 — Finish the signed-in Antigravity checks
 
-**Relates to:** `docker/shared/peer-review-run` (`agy_write_settings`, `build_cmd_agy`), its suite `scripts/test-peer-review-run.sh`, `docs/antigravity-notes.md`, README "Optional peer harness: Antigravity CLI", and the `agy` paragraph of the agents' instruction template in `docker/shared/entrypoint-agent.sh`.
+**Relates to:** `docs/antigravity-notes.md`, `docker/shared/peer-review-run` (`agy_write_settings`, `build_cmd_agy`, the "Antigravity specifics" comment) and its suite `scripts/test-peer-review-run.sh`, README "Optional peer harness: Antigravity CLI", and the `agy` paragraph of the agents' instruction template in `docker/shared/entrypoint-agent.sh`.
 
 **Depends on:** nothing in the repository. It needs a container whose image bakes `agy`, a signed-in CLI, and allowance left, which `agy usage` reports.
 
 ## Why this task exists
 
-The first signed-in runs of the Antigravity CLI showed that a small review works end to end through `peer-review-run --provider agy`, and that the CLI ends a headless run at the first command that needs an approval. Under the settings file the helper first wrote, which allowed only a few read-only `git` subcommands, that lost every review of a real branch within seconds.
-
-The settings file was then changed to allow every shell command, and the plan's weekly allowance ran out before that form could be run once. So the helper ships a settings file nobody has seen complete a real review, and several questions about what reaches a headless run are still open.
+`peer-review-run --provider agy` reviews a real branch, and its restraint rests on a settings file of its own. Whether the user's saved settings and permission rules can still reach such a run was never observed: a saved deny rule could hobble a review without anyone noticing why, and a saved tool permission could loosen what the helper meant to pin. Nor is it known whether a reviewed branch can have its own hooks executed, which would be code running and not only a rule steering the review. And the helper passes a model name on without anyone having seen the CLI take one.
 
 ## Goal
 
-`peer-review-run --provider agy` returns `passed` or `issues` for a review of a real branch, both in a plain clone and in a git worktree, and the notes, the README and the instruction template say what was observed instead of what is expected.
+Each of those questions has an observed answer in `docs/antigravity-notes.md`, and what the helper, the README and the instruction template say agrees with it.
 
 ## Scope
 
-- The checks to run are the list under "What to try next" in `docs/antigravity-notes.md`. In short: a full-size review in a clone and in a worktree; a named `--model`; whether a saved `toolPermission` or saved `permissions` rules reach a run despite `--settings`; and whether the reviewed checkout's own `.agents/` rules and hooks are loaded.
-- Where the full-size review is still refused commands, settle the settings file on something that completes one. The notes name the fallback that was seen to work, an explicit list of the tools a reviewer reaches for.
-- Record each result in the notes, moving it out of "Still not observed", and bring the README paragraph, the helper's "Antigravity specifics" comment and the template paragraph in line.
+- Run the checks under "What to try next" in `docs/antigravity-notes.md`, which says how to run each one and how to read its result. That list decides what is owed; a check whose result the notes already record is not repeated.
+- Record each result in the notes, taking it out of "Still not observed" and "What to try next", and bring the other texts named above in line where the result contradicts or settles something they say.
+- Where a saved setting turns out to reach a run, or a hook turns out to run, change the helper if it can simply prevent that, and otherwise state it as a known residual.
 - The maintainer has decided that the reviewer's shell may stay open: the prompt's instruction is what keeps a review from writing, and an orchestrator notices a diff or a commit that a review round left behind. Do not add sandboxing or deny rules to stop writes.
-- Out of scope: a launcher or shortcut that starts `agy` as the primary agent, and the `agent-skills` side that puts `agy` on a review cycle's roster.
+- Out of scope: the other entries under "Still not observed", unless a run happens to settle one; a launcher or shortcut that starts `agy` as the primary agent; and the `agent-skills` side that puts `agy` on a review cycle's roster.
 
 ## Implementation notes
 
-- An individual plan's week of allowance went on about 25 short runs, so check `agy usage` first, run the full-size review before anything else, and stop while enough is left to repeat it after a settings change.
-- Run the checks in a disposable clone. Running the helper's command by hand with `--output-format stream-json`, on the attempt directory's `prompt.txt` and `agy-settings.json`, shows every tool call and the refusal it met; the JSON envelope alone names only the kind of action.
-- The checks on saved settings write to `~/.gemini`, which is the shared `gemini-config` volume: take each saved key out again before moving on.
-- With the allowance spent, a run answers within seconds with a 429 that the helper reports as `unavailable`, while `agy login --status` still says signed in. That is the allowance and not the adapter.
+- A small plan's weekly allowance covers only a few reviews of a real branch. Read `agy usage` first, and use the smallest prompt that shows the answer.
+- Run the checks in a disposable clone.
+- The checks on saved settings write to `~/.gemini`, which is the shared `gemini-config` volume: take each saved key out again before moving on, also when a run fails.
+- A spent allowance looks like an adapter fault at first sight. The notes say how to tell them apart.
+
+## Acceptance criteria
+
+- "What to try next" holds no check that this task ran, and each one's result stands in the notes with the CLI version it was seen on.
+- No text named above still calls a settled question open, or states an expectation that a check contradicted.
+- The saved settings on the shared volume are as they were before the checks.
+
+## Validation
+
+- `markdownlint-cli2` on the changed Markdown.
+- Where the helper changed: `bash scripts/test-peer-review-run.sh`, `shellcheck` and `shfmt -d` on it, with a case that pins the change.

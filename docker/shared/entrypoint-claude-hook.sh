@@ -148,13 +148,13 @@ statusline_marker_value() {
 	sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n1 || true
 }
 
-# statusline_link <tmp> <dst> — install <tmp> at <dst> only while nothing is
+# seed_link <tmp> <dst> — install <tmp> at <dst> only while nothing is
 # there. link(2) fails with EEXIST rather than replacing, so "absent" and
 # "installed" are one step with no gap between them for a writer to fall into.
 # 0 = installed; 2 = <dst> exists and is kept; 1 = could not link at all. -T
 # keeps a directory (or a link to one) at <dst> from receiving the link inside
 # it; -P links a symlink at <tmp> itself, never its target.
-statusline_link() {
+seed_link() {
 	ln -PT "$1" "$2" 2>/dev/null && return 0
 	{ [ -e "$2" ] || [ -L "$2" ]; } && return 2
 	return 1
@@ -171,7 +171,7 @@ statusline_link() {
 # this state arises once.
 statusline_restore() {
 	local rc=0
-	statusline_link "$1" "$2" || rc=$?
+	seed_link "$1" "$2" || rc=$?
 	if [ "$rc" -eq 0 ]; then
 		rm -f "$1" 2>/dev/null
 		return 0
@@ -191,7 +191,7 @@ statusline_restore() {
 # <src>'s bytes at <dst>, or leave <dst> holding whatever is there by the time
 # the publish acts. 0 = published; 1 = not written, <dst> as found; 2 = a writer
 # got to <dst> first and its copy was kept.
-#   Without <want> (a fresh seed), <dst> is only ever CREATED: statusline_link
+#   Without <want> (a fresh seed), <dst> is only ever CREATED: seed_link
 #   installs nothing over a file that appeared after the caller's existence test.
 #   With <want> (a refresh), <dst> is replaced only while it still holds the
 #   bytes the caller proved are powbox's. rename(2) has no compare-and-swap form,
@@ -241,7 +241,7 @@ statusline_publish() {
 			return 2
 		fi
 	fi
-	statusline_link "$tmp" "$dst" || rc=$?
+	seed_link "$tmp" "$dst" || rc=$?
 	rm -f "$tmp" 2>/dev/null
 	if [ -n "$aside" ]; then
 		if [ "$rc" -eq 1 ]; then
@@ -453,6 +453,13 @@ SETTINGS_OVERLAY="$AGENT_SEED_DIR/statusline-settings.json"
 # workflow preference such as respondToBashCommands must stay user-owned once set.
 SETTINGS_DEFAULTS="$AGENT_SEED_DIR/settings-defaults.json"
 
+# settings_is_object <file> — whether <file> holds exactly one JSON object: two
+# concatenated ones parse too, and are garbled. A status of 126 or more says nothing
+# about the file, only that jq is missing or was killed.
+settings_is_object() {
+	jq -en '[inputs] | length == 1 and (.[0] | type == "object")' "$1" >/dev/null 2>&1
+}
+
 # settings_merge <seen> <new> — one read-merge-replace of SETTINGS_FILE, using the
 # two caller-made temporaries. 0 = replaced; 1 = could not, left as found; 2 = the
 # file changed since it was read, left as found; 3 = replaced a file that held text
@@ -466,12 +473,10 @@ settings_merge() {
 		# settings file; nothing here can tell what it was meant to be.
 		[ -f "$SETTINGS_FILE" ] && cp "$SETTINGS_FILE" "$seen" 2>/dev/null || return 1
 		had=yes
-		# Exactly one object: two concatenated ones parse too, and are garbled.
-		jq -en '[inputs] | length == 1 and (.[0] | type == "object")' "$seen" >/dev/null 2>&1 || rc=$?
+		settings_is_object "$seen" || rc=$?
 		if [ "$rc" -eq 0 ]; then
 			layers+=("$seen")
 		elif [ "$rc" -ge 126 ]; then
-			# jq is missing or was killed, which says nothing about the file.
 			return 1
 		elif [ -s "$seen" ]; then
 			broken=yes
@@ -481,17 +486,23 @@ settings_merge() {
 	jq -s 'reduce .[] as $layer ({}; . * $layer)' "${layers[@]}" >"$new" 2>/dev/null || return 1
 	# RESIDUAL GAP. The lock binds only the hooks that take it. Claude Code in a
 	# running container, an editor, and a container from an image older than the lock
-	# all write this file without it. This check catches such a write made since the
-	# read above; one landing between it and the rename is lost, because rename(2)
-	# has no conditional form. The other direction is not covered at all: such a
-	# writer can put back a copy it read before this rename, and drop what the merge
-	# added until the next start. The file is deliberately not taken out of the path
-	# first, as statusline_publish does: a running Claude that found no settings.json
-	# could write a new one holding only its own change.
+	# all write this file without it. Where there was no file, seed_link creates one
+	# without replacing any that has appeared, which leaves no gap. Where there was
+	# one, the comparison catches a write made since the read above, but one landing
+	# between it and the rename is lost, because rename(2) has no conditional form.
+	# The other direction is not covered at all: such a writer can put back a copy it
+	# read before this rename, and drop what the merge added until the next start. The
+	# file is deliberately not taken out of the path first, as statusline_publish does:
+	# a running Claude that found no settings.json could write a new one holding only
+	# its own change.
 	if [ "$had" = yes ]; then
 		cmp -s "$seen" "$SETTINGS_FILE" || return 2
-	elif [ -e "$SETTINGS_FILE" ] || [ -L "$SETTINGS_FILE" ]; then
-		return 2
+	else
+		rc=0
+		seed_link "$new" "$SETTINGS_FILE" || rc=$?
+		# 1 is a volume refusing hard links. Going without settings there would last
+		# for good, so that one falls through to the rename, gap included.
+		[ "$rc" -eq 1 ] || return "$rc"
 	fi
 	mv -T "$new" "$SETTINGS_FILE" 2>/dev/null || return 1
 	[ "$broken" = no ] || return 3
@@ -528,7 +539,12 @@ instructions_settings_step() {
 	seed_lock "$SETTINGS_LOCK" "the instruction file and $SETTINGS_FILE were" || return 0
 	epoch=$(cat "$AGENT_CONFIG_DIR/.instruction-epoch" 2>/dev/null || echo 0)
 	[[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
-	[ "$IMAGE_EPOCH" -ge "$epoch" ] || return 0
+	if [ "$IMAGE_EPOCH" -lt "$epoch" ]; then
+		# An older image leaves a newer one's work alone, except for a broken
+		# settings.json: that would stay broken for as long as only older images start.
+		[ ! -f "$SETTINGS_FILE" ] || settings_is_object "$SETTINGS_FILE" || settings_seed
+		return 0
+	fi
 	settings_seed
 	# envsubst needs literal ${VAR} names, not shell-expanded values
 	# shellcheck disable=SC2016

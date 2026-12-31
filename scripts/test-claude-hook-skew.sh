@@ -13,7 +13,7 @@
 #   6. a destination that CHANGES between the decision and the publish (tests
 #      34-38, task 002i), with the writer injected deterministically inside the
 #      gap by a stub for a command that runs there, and
-#   7. the settings.json merge (tests 39-46, task 002j): peers injected the same
+#   7. the settings.json merge (tests 39-47, task 002j): peers injected the same
 #      way, a merge that cannot be written, and recovery from a broken file.
 #
 # Test numbers are assertion numbers: every numbered block makes exactly one
@@ -969,17 +969,22 @@ fi
 # where the parentheses make that shell a child.
 SL_HOOK_FATAL="$WORK_ROOT/hook-with-fatal.sh"
 SL_FATAL_OK=yes
-# The awk exits non-zero unless the anchor matched EXACTLY once, so a renamed or
-# reshaped step turns into a loud failure below rather than a case that silently
-# runs an unsabotaged hook and passes for the wrong reason.
-awk '
-	{ print }
-	/^statusline_seed_step\(\) \{$/ {
-		print "\t: \"${POWBOX_TEST_NEVER_SET}\""
-		injected++
-	}
-	END { exit(injected == 1 ? 0 : 1) }
-' "$HOOK" >"$SL_HOOK_FATAL" || SL_FATAL_OK=no
+
+# sl_inject_fatal <step> <out> — write a copy of the hook to <out> whose <step>
+# starts with the fatal statement. The awk exits non-zero unless the anchor matched
+# EXACTLY once, so a renamed or reshaped step turns into a loud failure below rather
+# than a case that silently runs an unsabotaged hook and passes for the wrong reason.
+sl_inject_fatal() {
+	awk -v anchor="$1() {" '
+		{ print }
+		$0 == anchor {
+			print "\t: \"${POWBOX_TEST_NEVER_SET}\""
+			injected++
+		}
+		END { exit(injected == 1 ? 0 : 1) }
+	' "$HOOK" >"$2"
+}
+sl_inject_fatal statusline_seed_step "$SL_HOOK_FATAL" || SL_FATAL_OK=no
 CFG="$(sl_new_cfg)"
 DST="$CFG/statusline-command.sh"
 MK="$CFG/.statusline-command.sh.powbox-seeded"
@@ -1368,7 +1373,8 @@ fi
 # ================================================================================
 # The settings.json merge (task 002j). Racing two hooks proves little when it
 # passes, so each peer runs from a stub for a command the merge itself runs: `jq`
-# sits between the read and the replace, `mv` is the replace.
+# sits between the read and the replace, and the replace is an `ln` where there was
+# no file and an `mv` where there was one.
 # ================================================================================
 
 ST_SEED="$WORK_ROOT/stseed"
@@ -1433,27 +1439,46 @@ else
 fi
 
 # --- Test 40: no file at first, one CREATED before the replace -> kept too ------
+# Once during the merge and once as the replacing command itself starts, after every
+# check the hook could make.
+ST_BIN_PUBLISH="$WORK_ROOT/bin-st-publish"
+ST_PUBLISH_PEER_STUB="$(
+	cat <<'STUB'
+if [ "${!#}" = "$ST_CFG/settings.json" ] && [ ! -e "$ST_CFG.peer-done" ]; then
+	: >"$ST_CFG.peer-done"
+	printf '{"mine":1,"respondToBashCommands":true,"peer":1}\n' >"$ST_CFG/settings.json"
+fi
+exec "$REAL" "$@"
+STUB
+)"
+{ sl_bin_with_stub "$ST_BIN_PUBLISH" mv "$ST_PUBLISH_PEER_STUB" &&
+	sl_add_stub "$ST_BIN_PUBLISH" ln "$ST_PUBLISH_PEER_STUB"; } || ST_JQ_OK=no
 if [ "$ST_JQ_OK" != yes ]; then
 	sk "settings created during the first seed: the writer's keys survive (no usable stub PATH here)"
 else
-	CFG="$(sl_new_cfg)"
-	SL_ENV=("ST_CFG=$CFG")
-	RC="$(sl_rc "$CFG" "$ST_SEED" "$ST_BIN_MERGE")"
-	SL_ENV=()
-	if [ "$RC" = 0 ] && st_valid "$CFG" '.mine == 1 and .peer == 1 and .respondToBashCommands == true' &&
-		st_no_leftovers "$CFG" && sl_independent "$CFG" v1; then
+	ST_BAD=""
+	for ST_BIN in "$ST_BIN_MERGE" "$ST_BIN_PUBLISH"; do
+		CFG="$(sl_new_cfg)"
+		SL_ENV=("ST_CFG=$CFG")
+		RC="$(sl_rc "$CFG" "$ST_SEED" "$ST_BIN")"
+		SL_ENV=()
+		[ "$RC" = 0 ] && st_valid "$CFG" '.mine == 1 and .peer == 1 and .respondToBashCommands == true' &&
+			st_no_leftovers "$CFG" && sl_independent "$CFG" v1 ||
+			ST_BAD+=" ${ST_BIN##*/}(rc=$RC, $(tr -d '\n' <"$CFG/settings.json" 2>/dev/null))"
+	done
+	if [ -z "$ST_BAD" ]; then
 		ok "settings created during the first seed: merged into, the writer's keys survive"
 	else
-		no "settings created during the first seed: merged into, the writer's keys survive (rc=$RC, $(tr -d '\n' <"$CFG/settings.json" 2>/dev/null))"
+		no "settings created during the first seed: merged into, the writer's keys survive:$ST_BAD"
 	fi
 fi
 
 # --- Test 41: a second HOOK starting at the replace -> held off by the lock -----
 # The one gap the re-check cannot see is the rename itself, so a peer that does take
 # the lock has to be kept out of it. The peer here is the real hook, run to its end
-# from inside the first one's `mv`; it must defer, and neither may fail.
+# from inside the first one's `mv` or `ln`; it must defer, and neither may fail.
 ST_BIN_HOOK="$WORK_ROOT/bin-st-hook"
-ST_MV_PEER_STUB="$(
+ST_HOOK_PEER_STUB="$(
 	cat <<'STUB'
 if [ "${!#}" = "$ST_CFG/settings.json" ] && [ ! -e "$ST_CFG.peer-rc" ]; then
 	: >"$ST_CFG.peer-rc"
@@ -1464,7 +1489,9 @@ fi
 exec "$REAL" "$@"
 STUB
 )"
-if ! command -v flock >/dev/null 2>&1 || ! sl_bin_with_stub "$ST_BIN_HOOK" mv "$ST_MV_PEER_STUB"; then
+if ! command -v flock >/dev/null 2>&1 ||
+	! sl_bin_with_stub "$ST_BIN_HOOK" mv "$ST_HOOK_PEER_STUB" ||
+	! sl_add_stub "$ST_BIN_HOOK" ln "$ST_HOOK_PEER_STUB"; then
 	sk "second hook starting at the replace: held off, both succeed (no flock or no usable stub PATH here)"
 else
 	ST_BAD=""
@@ -1571,16 +1598,49 @@ else
 fi
 
 # --- Test 46: a FATAL shell error in the step -> contained ----------------------
-# `${AGENT_INSTRUCTION_FILE:?}` on an empty value kills the shell it runs in, which
-# only the parentheses at the call site make a child.
+# Test 28 for the other step, with the same injected statement: it ends the hook
+# without the parentheses at the call site, and without the `|| true` behind them.
+ST_HOOK_FATAL="$WORK_ROOT/hook-with-fatal-settings.sh"
 CFG="$(sl_new_cfg)"
-SL_ENV=(AGENT_INSTRUCTION_FILE=)
-RC="$(sl_rc "$CFG" "$ST_SEED")"
-SL_ENV=()
-if [ "$RC" = 0 ] && st_valid "$CFG" '.respondToBashCommands == false'; then
-	ok "fatal shell error in the instruction/settings step: contained, hook exits 0"
+if ! sl_inject_fatal instructions_settings_step "$ST_HOOK_FATAL"; then
+	no "fatal error in the instruction/settings step: contained (could not inject it: the instructions_settings_step anchor moved)"
 else
-	no "fatal shell error in the instruction/settings step: contained, hook exits 0 (rc=$RC)"
+	RC="$(sl_rc "$CFG" "$ST_SEED" "$SL_PATH" file "$ST_HOOK_FATAL")"
+	if [ "$RC" = 0 ] &&
+		grep -q 'POWBOX_TEST_NEVER_SET' "$CFG.stderr" 2>/dev/null &&
+		[ ! -e "$CFG/settings.json" ] && [ ! -e "$CFG/CLAUDE.md" ] &&
+		[ "$(cat "$CFG/statusline-command.sh" 2>/dev/null)" = v1 ]; then
+		ok "fatal error in the instruction/settings step: contained by the subshell, hook exits 0"
+	else
+		no "fatal error in the instruction/settings step: contained by the subshell, hook exits 0 (rc=$RC, stderr=$(tr '\n' ' ' <"$CFG.stderr" 2>/dev/null))"
+	fi
+fi
+
+# --- Test 47: an image OLDER than the volume -> repairs a broken file, no more --
+# Broken either way, the file is seeded; a healthy one stays byte for byte as it is,
+# and the newer image's instruction file and epoch stay in all three cases.
+ST_BAD=""
+for ST_TEXT in '' '{"mine":1' '{"mine":1}'; do
+	CFG="$(sl_new_cfg)"
+	printf '%s' "$ST_TEXT" >"$CFG/settings.json"
+	echo 200 >"$CFG/.instruction-epoch"
+	echo newer >"$CFG/CLAUDE.md"
+	RC="$(sl_rc "$CFG" "$ST_SEED")"
+	ST_SAVED="$(find "$CFG" -maxdepth 1 -name 'settings.json.*' 2>/dev/null)"
+	ST_RIGHT=no
+	case "$ST_TEXT" in
+	'{"mine":1}') [ "$(cat "$CFG/settings.json")" = "$ST_TEXT" ] && [ -z "$ST_SAVED" ] && ST_RIGHT=yes ;;
+	'') st_valid "$CFG" '.respondToBashCommands == false' && [ -z "$ST_SAVED" ] && ST_RIGHT=yes ;;
+	*) st_valid "$CFG" '.respondToBashCommands == false' && [ "$(cat "$ST_SAVED" 2>/dev/null)" = "$ST_TEXT" ] && ST_RIGHT=yes ;;
+	esac
+	[ "$RC" = 0 ] && [ "$ST_RIGHT" = yes ] && [ "$(cat "$CFG/CLAUDE.md")" = newer ] &&
+		[ "$(cat "$CFG/.instruction-epoch")" = 200 ] ||
+		ST_BAD+=" '$ST_TEXT'(rc=$RC, saved=$ST_SAVED, $(tr -d '\n' <"$CFG/settings.json" 2>/dev/null))"
+done
+if [ -z "$ST_BAD" ]; then
+	ok "image older than the volume: broken settings.json repaired, everything else as found"
+else
+	no "image older than the volume: broken settings.json repaired, everything else as found:$ST_BAD"
 fi
 
 echo

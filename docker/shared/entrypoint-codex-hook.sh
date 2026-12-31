@@ -13,9 +13,9 @@ AGENT_SEED_DIR="${AGENT_SEED_DIR:-/home/node/.agent-container}"
 # another filesystem removes the destination and copies into it, so a peer starting at
 # the same moment could read a partial file and write it back, or fail its own `mv` and
 # end its startup. They take no lock: every start makes these same two edits and no
-# others, so a peer's edit that this start overwrites is one it makes as well. What remains is a
-# writer that takes no part in this (Codex itself, an editor) saving between an edit's
-# read and its rename, whose change is then lost.
+# others, so a peer's edit that this start overwrites is one it makes as well. What
+# remains is a writer that takes no part in this (Codex itself, an editor) saving
+# between an edit's read and its rename, whose change is then lost.
 ensure_table_array_setting() {
 	local file="$1" table="$2" key="$3" values="$4"
 

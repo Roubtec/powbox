@@ -1240,9 +1240,9 @@ workflows keep cost proportional to the change:
   is the only CI check on `full`, the set Tier 1 never builds —
   plus `scripts/run-pure-shell-tests.sh`, which discovers and runs in parallel
   every native-Linux-hermetic `scripts/test-*.sh` source suite not explicitly
-  routed to the smoke test. The current 32-suite set is `test-agent-instructions.sh`,
+  routed to the smoke test. The current 33-suite set is `test-agent-instructions.sh`,
   `test-apt-get-wrapper.sh`, `test-claude-hook-skew.sh`,
-  `test-context-mount-config.sh`, `test-detect-shadows.sh`,
+  `test-codex-hook-config.sh`, `test-context-mount-config.sh`, `test-detect-shadows.sh`,
   `test-egress-allow-list.sh`, `test-entrypoint-agent-registry.sh`,
   `test-golangci-lint-wrapper.sh`,
   `test-image-store-writer-gate.sh`, `test-launcher-muse.sh`,

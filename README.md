@@ -1202,8 +1202,10 @@ Containers that start together take turns at this file through an `flock` on `~/
 A `settings.json` that is empty is seeded afresh, and one that does not hold a single JSON object, whether garbled or a half-finished edit of yours, is replaced with the seeded defaults after its text is saved as `~/.claude/settings.json.powbox-replaced.XXXXXX`; the start names that file, so you can copy your settings back.
 Programs that write the file without the lock, Claude Code itself among them, can still lose a change saved at the very moment a container starts.
 
-The container also seeds `~/.claude/keybindings.json` when that file does not exist, with one binding: Ctrl+Enter inserts a new line.
-Without it the key depends on the terminal: one that reports modified keys (Windows Terminal 1.25 or later, for example) triggers Claude Code's "send now", which submits a half-written prompt, while an older one, or the same one through tmux, sends a line feed and gets a new line.
+The container also seeds `~/.claude/keybindings.json` when that file does not exist, with one binding, which makes Ctrl+Enter insert a new line in terminals that report modified keys, such as Windows Terminal 1.25 or later.
+Without it the key triggers Claude Code's "send now" there, which submits a half-written prompt.
+Older Windows Terminal versions, and the current one through tmux, send a line feed for it, which is a new line already, so the key now does the same in both.
+Some other terminals, gnome-terminal among them, send a plain Enter, which still submits and which no binding can change.
 "Send now" stays on Ctrl+X Ctrl+S, and Ctrl+J inserts a new line in every terminal.
 An existing file is never changed, so if you already have one, add `"ctrl+enter": "chat:newline"` to its `Chat` context yourself.
 To get the stock behavior back, edit the binding to `"ctrl+enter": "chat:sendNow"` rather than deleting the file, which would be seeded again on the next start.

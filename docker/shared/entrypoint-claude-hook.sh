@@ -566,9 +566,10 @@ instructions_settings_step() {
 (instructions_settings_step) || true
 
 # --- Key bindings --------------------------------------------------------------
-# Ctrl+Enter makes a new line. Terminals that report modified keys would otherwise
-# trigger Claude Code's "send now" with it, while the rest (and anything behind tmux)
-# send a line feed, which is already a new line.
+# Ctrl+Enter makes a new line. In a terminal that reports modified keys it would
+# otherwise trigger Claude Code's "send now". Where the terminal sends a line feed it
+# is a new line already, and where it sends a plain Enter no binding can tell the two
+# apart.
 #
 # Seeded only where nothing exists, and the user's from then on: `bindings` is an
 # array, which a jq deep merge would replace wholesale, so an existing file is never

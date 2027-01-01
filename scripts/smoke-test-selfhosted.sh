@@ -257,12 +257,18 @@ MIGRATION_NM="$(id_field "$MIGRATION_ID" NM_VOLUME)"
 MIGRATION_WT="$(id_field "$MIGRATION_ID" WT_VOLUME)"
 MIGRATION_NUGET="$(id_field "$MIGRATION_ID" NUGET_PACKAGES)"
 MIGRATION_PLAYWRIGHT="$(id_field "$MIGRATION_ID" PLAYWRIGHT_BROWSERS_PATH)"
+# The launcher reads this checkout's own .powbox-egress. The fake container must
+# carry the matching label, or the egress check recreates it before the env check.
+POWBOX_FAKE_EGRESS_HASH="$(id_field "$(POWBOX_PRINT_EGRESS=1 "$LAUNCHER" claude "$MIGRATION_ROOT/project" 2>/dev/null)" EGRESS_HASH)"
+export POWBOX_FAKE_EGRESS_HASH
 cat >"$MIGRATION_ROOT/bin/docker" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >>"$POWBOX_FAKE_DOCKER_LOG"
 if [ "$1" = container ] && [ "$2" = inspect ]; then
 	if [ "${3:-}" = --format ] && printf '%s' "${4:-}" | grep -q 'State.Running'; then
 		printf '%s\n' "$POWBOX_FAKE_RUNNING"
+	elif [ "${3:-}" = --format ] && printf '%s' "${4:-}" | grep -q 'powbox.egress-hash'; then
+		printf '%s\n' "$POWBOX_FAKE_EGRESS_HASH"
 	fi
 	exit 0
 fi

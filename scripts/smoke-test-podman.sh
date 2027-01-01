@@ -371,6 +371,12 @@ fi
 # outer container is SIGKILLed between them, like a host crash, so nothing gets to
 # shut Podman down cleanly. It starts nested containers, so it needs /dev/net/tun
 # like the nested half above, and it pulls Alpine into its own empty graphroot.
+#
+# It gets a network of its own, as a Compose launch does, for the sake of DNS. On
+# Docker's default bridge a container is handed the host's resolver address, and the
+# firewall this probe boots blocks a private or tailnet one (Tailscale's
+# 100.100.100.100). On a user-defined network it asks Docker's embedded resolver on
+# loopback instead, which the firewall allows.
 if [ "$have_tun" != true ]; then
 	echo "Skipping the Podman restart probe: /dev/net/tun was not attached on this host."
 	echo "Smoke test (podman) passed."
@@ -390,6 +396,7 @@ done
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup_restart() {
 	docker rm -f "$restart_name" >/dev/null 2>&1 || true
+	docker network rm "$restart_name" >/dev/null 2>&1 || true
 }
 trap cleanup_restart EXIT
 restart_fail() {
@@ -414,7 +421,11 @@ wait_ready() {
 }
 
 echo "Podman restart probe: booting entrypoint-core.sh in $restart_name."
-docker run -d --init --name "$restart_name" "${restart_args[@]}" \
+docker network create "$restart_name" >/dev/null || {
+	echo "Podman smoke test FAILED (restart probe): docker network create failed" >&2
+	exit 1
+}
+docker run -d --init --name "$restart_name" --network "$restart_name" "${restart_args[@]}" \
 	--entrypoint /usr/local/bin/entrypoint-core.sh \
 	-e AGENT_CONFIG_DIR=/tmp/powbox-smoke-agent \
 	-e AGENT_SETUP_HOOK= \

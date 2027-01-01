@@ -69,7 +69,7 @@ Re-run `agent-update` any time to pick up newer agent releases or a refreshed ba
 - `docker/shared/agent-reference/`: on-demand [agent reference files](#agent-reference-files) baked at `/usr/local/share/agent-reference/`: the tool list, the helper and filesystem detail the instruction file only points at, and the [known-limitations document](docker/shared/agent-reference/known-limitations.md); the build stages them, plus the selected layer set's `agent-reference/` contributions, into `.powbox-staging/agent-reference/` (`scripts/stage-agent-reference.{sh,ps1}`)
 - `docker/shared/entrypoint-agent.sh`: the unified entrypoint — selects the primary agent, seeds every agent at startup, then hands off to `entrypoint-core.sh`
 - `docker/shared/entrypoint-{claude,codex}-hook.sh`: per-agent config-seeding hooks, run in full for every agent at startup
-- `docker/claude/agent-container/`: Claude-specific seed assets baked into the image at `/home/node/.agent-container/claude/` (statusline script, statusline settings overlay, settings defaults; no skills or workflows — those all arrive via the `dev-skills@roubtec` plugin)
+- `docker/claude/agent-container/`: Claude-specific seed assets baked into the image at `/home/node/.agent-container/claude/` (statusline script, statusline settings overlay, settings defaults, key-binding defaults; no skills or workflows — those all arrive via the `dev-skills@roubtec` plugin)
 - (the Codex seed dir `/home/node/.agent-container/codex/` has no in-tree source anymore: its `skills/` are copied entirely from the `Roubtec/agent-skills` staging clone at build time)
 - `docs/`: deep-dive design chapters (architecture, entrypoint & runtime, worktree `node_modules` hardlinks, skills refresh & provenance, rootless Podman, the [smoke tests](docs/smoke-tests.md), [agent reference files](docs/agent-reference.md)) — referenced from the relevant README section and from [AGENTS.md](AGENTS.md), read on demand rather than front-loaded
 
@@ -1202,6 +1202,14 @@ Containers that start together take turns at this file through an `flock` on `~/
 A `settings.json` that is empty is seeded afresh, and one that does not hold a single JSON object, whether garbled or a half-finished edit of yours, is replaced with the seeded defaults after its text is saved as `~/.claude/settings.json.powbox-replaced.XXXXXX`; the start names that file, so you can copy your settings back.
 Programs that write the file without the lock, Claude Code itself among them, can still lose a change saved at the very moment a container starts.
 
+The container also seeds `~/.claude/keybindings.json` when that file does not exist, with one binding, which makes Ctrl+Enter insert a new line in terminals that report modified keys, such as Windows Terminal 1.25 or later.
+Without it the key triggers Claude Code's "send now" there, which submits a half-written prompt.
+Older Windows Terminal versions, and the current one through tmux, send a line feed for it, which is a new line already, so the key now does the same with and without tmux.
+Some other terminals, gnome-terminal among them, send a plain Enter, which still submits and which no binding can change.
+"Send now" stays on Ctrl+X Ctrl+S, and Ctrl+J inserts a new line in every terminal.
+An existing file is never changed, so if you already have one, add `"ctrl+enter": "chat:newline"` to its `Chat` context yourself.
+To get the stock behavior back, edit the binding to `"ctrl+enter": "chat:sendNow"` rather than deleting the file, which would be seeded again on the next start.
+
 ## House Lint and Format Configuration
 
 Three repo-root files state the house Markdown and shell style instead of leaving each contributor and editor to infer it.
@@ -1240,8 +1248,9 @@ workflows keep cost proportional to the change:
   is the only CI check on `full`, the set Tier 1 never builds —
   plus `scripts/run-pure-shell-tests.sh`, which discovers and runs in parallel
   every native-Linux-hermetic `scripts/test-*.sh` source suite not explicitly
-  routed to the smoke test. The current 33-suite set is `test-agent-instructions.sh`,
+  routed to the smoke test. The current 34-suite set is `test-agent-instructions.sh`,
   `test-apt-get-wrapper.sh`, `test-claude-hook-skew.sh`,
+  `test-claude-keybindings-seed.sh`,
   `test-codex-hook-config.sh`, `test-context-mount-config.sh`, `test-detect-shadows.sh`,
   `test-egress-allow-list.sh`, `test-entrypoint-agent-registry.sh`,
   `test-golangci-lint-wrapper.sh`,

@@ -48,7 +48,7 @@ seed_lock() {
 
 # Host config is intentionally not seeded; the container grows its own Claude ecosystem
 # (plugins, settings, sessions, projects) independent of the host. Only the image-baked
-# statusline and instruction file below are applied.
+# statusline, settings, instruction file and key bindings below are applied.
 chmod 700 "$AGENT_CONFIG_DIR" 2>/dev/null || true
 
 # Read once, above BOTH epoch-gated steps below (the statusline refresh and the
@@ -564,6 +564,40 @@ instructions_settings_step() {
 # The same call form as the statusline step, for the reasons invariant B gives: no
 # failure in here may end container startup.
 (instructions_settings_step) || true
+
+# --- Key bindings --------------------------------------------------------------
+# Ctrl+Enter makes a new line. In a terminal that reports modified keys it would
+# otherwise trigger Claude Code's "send now". Where the terminal sends a line feed it
+# is a new line already, and where it sends a plain Enter no binding can tell the two
+# apart.
+#
+# Seeded only where nothing exists, and the user's from then on: `bindings` is an
+# array, which a jq deep merge would replace wholesale, so an existing file is never
+# merged into. That makes it independent of the image epoch, so it is a step of its
+# own: an older image on a volume a newer one stamped still seeds a missing file. It
+# needs no lock either, because seed_link never replaces a file that appeared first.
+keybindings_step() {
+	local src="$AGENT_SEED_DIR/keybindings-defaults.json"
+	local dst="$AGENT_CONFIG_DIR/keybindings.json"
+	local tmp rc=1
+	[ -f "$src" ] || return 0
+	# -L as well: a dangling symlink is someone's choice, not an absence.
+	if [ -e "$dst" ] || [ -L "$dst" ]; then
+		return 0
+	fi
+	tmp="$(mktemp "$dst.XXXXXX" 2>/dev/null || true)"
+	if [ -n "$tmp" ] && cp "$src" "$tmp" 2>/dev/null; then
+		chmod 644 "$tmp" 2>/dev/null || true
+		rc=0
+		seed_link "$tmp" "$dst" || rc=$?
+	fi
+	rm -f ${tmp:+"$tmp"} 2>/dev/null
+	# 2 is a file that appeared meanwhile, which is kept.
+	[ "$rc" -ne 1 ] || echo "Warning: could not seed $dst; Claude keeps its built-in key bindings." >&2
+	return 0
+}
+
+(keybindings_step) || true
 
 # No baked Claude skills or workflows are seeded here anymore: powbox forfeited its
 # Claude skills (enable-worktrees, session-learnings) and the wf-* dynamic workflows

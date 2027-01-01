@@ -90,7 +90,7 @@ echo "Podman smoke test against $IMAGE — ${tun_note}, ${fuse_note}."
 # is no whole-stage skip sentinel. Its `command -v podman` check covers a direct
 # run of this script, where a missing engine must still fail; the umbrella runs
 # this stage only on an image with podman on its PATH. The output is tee'd to a log so the outer script can detect the ONE self-skip the probe
-# can emit — the distroless (shell-less) XFAIL reproduction when its image cannot be
+# can emit — the distroless (shell-less) Compose service when its image cannot be
 # pulled — and surface it in the umbrella banner (this file runs as the host user, so
 # it can write the parent's marker; the nested container's rootless userns cannot).
 probe_log=$(mktemp "${TMPDIR:-/tmp}/powbox-smoke-podman-probe.XXXXXX")
@@ -210,13 +210,12 @@ case "$conmon_cwd" in
 *) fail "conmon runs in [$conmon_cwd], want the container persist directory (conmon wrapper not applied?)" ;;
 esac
 
-# 4. Compose exec-form health check. Motivating regression (a downstream SPIRE overlay):
-# podman-compose left a distroless exec-form health check stuck at "starting". The
-# fixture has up to THREE services so the check has real teeth: "hc" (test /bin/true)
-# MUST reach healthy, a negative-control "bad" (test /bin/false) MUST be driven to
-# unhealthy — see 4b — and a shell-less "distroless" service (see 4c) actively
-# reproduces that break (detected by the translated form + failure reason, not a
-# never-healthy outcome).
+# 4. Compose exec-form health check. An exec-form check that arrives as a shell command
+# can never pass on an image without /bin/sh. Two things can turn it into one: the
+# podman-compose version, and Podman itself for a check of a single word. The
+# fixture has three services: "hc" (/bin/true) must reach healthy, the negative control
+# "bad" (/bin/false) must be driven to unhealthy, and "distroless" repeats the
+# exec-form check on an image that has no shell.
 # Exercised through "docker compose" (the shim spelling agents use); it routes to
 # "podman compose" -> the podman-compose provider, so both spellings share one path.
 # See docs/rootless-podman.md "Compose health-check behavior" for the full contract.
@@ -225,22 +224,17 @@ chmod 700 "$compose_dir"
 compose_proj="smokehc$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d " \n")"
 [ "$compose_proj" = smokehc ] && compose_proj="smokehc$$"
 
-# The distroless (shell-less) reproduction needs an image with NO /bin/sh. Pre-pull
-# it so a registry outage becomes a VISIBLE SKIP of just that scenario (mirroring the
-# /dev/net/tun skip) rather than a false pass or a hard failure — and so that if the
-# image is present, "docker compose up" below finds it locally instead of failing the
-# whole fixture (incl. the alpine hc/bad services) on an unreachable registry. When
-# the pull succeeds a third service is appended to the SAME project + temp dir, so it
-# is torn down by the same trap. registry.k8s.io/pause is a tiny stock image whose
-# own /pause entrypoint keeps the container alive with no shell/coreutils present.
+# Pre-pull the shell-less image, so that a registry outage becomes a visible skip of
+# that one service instead of failing the whole fixture. registry.k8s.io/pause is a
+# tiny stock image whose /pause entrypoint keeps the container alive.
 distroless_image="registry.k8s.io/pause:3.9"
 distroless_ok=false
 if podman pull -q "$distroless_image" >/dev/null 2>&1; then
 	distroless_ok=true
 else
-	# SENTINEL (SKIP [DISTROLESS-XFAIL]): the outer script greps this to surface the
+	# SENTINEL (SKIP [DISTROLESS]): the outer script greps this to surface the
 	# partial coverage in the umbrella banner; keep the marker text stable.
-	echo "SKIP [DISTROLESS-XFAIL]: could not pull ${distroless_image} (registry unreachable) — the shell-less distroless Compose health-check reproduction is skipped; the alpine positive test and /bin/false negative control still run."
+	echo "SKIP [DISTROLESS]: could not pull ${distroless_image} (registry unreachable) — the shell-less Compose health-check service is skipped; the alpine services still run."
 fi
 
 cat >"$compose_dir/docker-compose.yml" <<"SMOKE_COMPOSE_YAML"
@@ -264,7 +258,7 @@ services:
       retries: 3
       start_period: 1s
 SMOKE_COMPOSE_YAML
-# Append the shell-less service only when its image pulled (see 4c). Quoted heredoc
+# Append the shell-less service only when its image pulled. Quoted heredoc
 # delimiter -> no expansion; the image is a literal kept in sync with $distroless_image
 # above (the invariant test locks that they match).
 if [ "$distroless_ok" = true ]; then
@@ -285,49 +279,30 @@ hc_cid=$(podman ps -aq --filter "label=com.docker.compose.project=$compose_proj"
 bad_cid=$(podman ps -aq --filter "label=com.docker.compose.project=$compose_proj" --filter "label=com.docker.compose.service=bad" 2>/dev/null | head -n1)
 [ -n "$bad_cid" ] || fail "compose negative-control container not found for project $compose_proj (compose up did not create it)"
 
-# 4a. Exec-form TRANSLATION check. Inspect the health check Compose actually wired
-# onto the container and CLASSIFY it, rather than only checking it is non-empty
-# (which silently passes the CMD->CMD-SHELL rewrite that breaks distroless).
-# .Config.Healthcheck.Test[0] is "CMD" for a preserved exec array, "CMD-SHELL" for a
-# shell-wrapped one. On this sandbox podman-compose 1.3 ALWAYS rewrites the exec form
-# ["CMD","/bin/true"] -> ["CMD-SHELL","/bin/sh -c /bin/true"], so we surface that as a
-# loud KNOWN-XFAIL (a detected+reported condition, not a silent pass hidden in prose):
-# a distroless image with no /bin/sh WOULD be stuck at starting — the reported downstream
-# symptom. We only FAIL if the check was dropped or mangled BEYOND that known wrap
-# (the intended binary did not survive), and NOTE it if a future provider stops
-# wrapping (the docs workaround could then be revisited).
-hc_kind=$(podman inspect --format "{{if and .Config.Healthcheck .Config.Healthcheck.Test}}{{index .Config.Healthcheck.Test 0}}{{end}}" "$hc_cid" 2>/dev/null || echo "")
-hc_test=$(podman inspect --format "{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}}" "$hc_cid" 2>/dev/null || echo "")
-case "$hc_kind" in
-CMD-SHELL)
-	case "$hc_test" in
-	*/bin/true*) echo "KNOWN-XFAIL: podman-compose 1.3 rewrote the exec-form health check [CMD /bin/true] to ${hc_test} — a distroless image with no /bin/sh WOULD be stuck at starting (the reported SPIRE symptom); alpine has a shell so it still reaches healthy. See docs/rootless-podman.md Compose health-check behavior." ;;
-	*) fail "compose mistranslated the exec-form health check beyond the known CMD-SHELL wrap: ${hc_test} (the intended /bin/true did not survive the conversion)" ;;
-	esac
-	;;
-CMD)
-	echo "NOTE: podman-compose preserved the exec-form health check as ${hc_test} (no shell wrap) — the CMD-SHELL rewrite documented in docs/rootless-podman.md may no longer apply; revisit accepted limitation #2." ;;
-"") fail "compose dropped the exec-form health check entirely (Config.Healthcheck.Test is empty: ${hc_test})" ;;
-*) fail "compose produced an unrecognized health-check form (kind=[${hc_kind}], test=${hc_test})" ;;
-esac
+# 4a. The exec form must arrive on the container unchanged. This inspection, and not
+# the health outcome, is what tells a preserved check from a shell-wrapped one: alpine
+# has a shell, so a wrapped check still reaches healthy there, and /pause never exits,
+# so the distroless service never becomes healthy either way.
+assert_exec_form() { # $1=container $2=check binary
+	_test=$(podman inspect --format "{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{end}}" "$1") || fail "podman inspect (health check) failed for $1"
+	[ "$_test" = "[\"CMD\",\"$2\"]" ] || fail "compose wired the exec-form health check [\"CMD\",\"$2\"] as ${_test:-nothing} — see docs/rootless-podman.md Compose health-check behavior"
+}
+assert_exec_form "$hc_cid" /bin/true
+assert_exec_form "$bad_cid" /bin/false
+if [ "$distroless_ok" = true ]; then
+	dl_cid=$(podman ps -aq --filter "label=com.docker.compose.project=$compose_proj" --filter "label=com.docker.compose.service=distroless" 2>/dev/null | head -n1)
+	[ -n "$dl_cid" ] || fail "distroless compose service container not found for project $compose_proj (compose up did not create it)"
+	assert_exec_form "$dl_cid" /pause
+fi
 
-# 4b. Health-state PROPAGATION + negative control. There is NO systemd in this
-# container (cgroupfs, /run/systemd/system absent), so Podman never fires the
-# PERIODIC health-check timer and a service state would sit at "starting" forever on
-# its own — true for a plain "podman run --health-cmd" too, not only Compose. The
-# only supported trigger here is to run the check explicitly with
-# "podman healthcheck run", which executes the wired command once and propagates the
-# result. drive_health does exactly that in a bounded loop and echoes the final
-# state. This is deliberately proven to be non-vacuous: the "hc" service (/bin/true)
-# MUST reach healthy, while the negative-control "bad" service (/bin/false), driven
-# the SAME way, MUST reach unhealthy — NOT merely "fail to reach healthy". Requiring
-# unhealthy (Podman flips to it only after start_period elapses AND `retries`
-# consecutive failures) proves the check was actually wired and executed: a check
-# left at starting/none/unknown — e.g. never wired at all — would ALSO satisfy a mere
-# "not healthy" assertion, so that weaker form could pass vacuously. The unhealthy
-# requirement is the bounded, non-vacuous proof that a genuinely failing service is
-# driven to a terminal-failure state and that the healthy assertion above can catch a
-# service Compose leaves perpetually at starting.
+# 4b. Health-state propagation, with a negative control. There is no systemd in this
+# container, so Podman never fires the periodic health-check timer and a service would
+# stay at "starting" forever on its own, whether Compose or a plain "podman run
+# --health-cmd" started it. The supported trigger is "podman healthcheck run", which
+# executes the wired command once and propagates the result; drive_health does that in
+# a bounded loop and echoes the final state. "bad" must reach unhealthy rather than
+# merely not reach healthy: Podman gets there only after start_period and `retries`
+# consecutive failures, so a check that never ran cannot pass as the control.
 drive_health() { # $1=container $2=max-iterations; echoes final health, always rc 0
 	_n=0
 	_h=""
@@ -346,90 +321,16 @@ hc_health=$(drive_health "$hc_cid" 15)
 # unhealthy by iteration 4). drive_health never breaks early for a never-succeeding
 # check, so it runs the full count and returns the terminal state.
 bad_health=$(drive_health "$bad_cid" 8)
-[ "$bad_health" = unhealthy ] || fail "negative control did not become unhealthy after driven failures (last state: ${bad_health}); expected unhealthy — a check left at starting/none/unknown would mean /bin/false was never wired and executed, leaving the healthy assertion above vacuous (it could not catch a service stuck at starting)"
+[ "$bad_health" = unhealthy ] || fail "negative control did not become unhealthy after driven failures (last state: ${bad_health}); the check did not run, so the healthy result above proves nothing"
 echo "Negative control OK: the never-succeeding /bin/false service was driven to unhealthy as expected (last state: ${bad_health})."
-
-# 4c. Distroless (shell-less) XFAIL reproduction. The alpine "hc" service reaches
-# healthy DESPITE the CMD->CMD-SHELL rewrite precisely because alpine HAS /bin/sh, so
-# 4a/4b never exercise the path that actually broke the downstream distroless SPIRE check.
-# This third service uses a genuinely shell-less image (registry.k8s.io/pause, no
-# /bin/sh) with the SAME exec-form check shape.
-#
-# The discriminator is DELIBERATELY the translated form + failure REASON, NOT a
-# never-healthy outcome. A never-exiting binary like /pause never exits within the
-# healthcheck timeout, so it is "never healthy" whether the check is the broken shell
-# wrap OR a correctly-preserved exec form — the outcome cannot tell broken from fixed.
-# So we key on signals that actually DIFFER between the two, and we key on the EXACT
-# translated array — not a generic CMD-SHELL-vs-CMD test — so a mangled / wrong-binary /
-# extra-token array cannot be silently classified as XFAIL or NOTE:
-#   * PRIMARY (broken-vs-fixed): the wired .Config.Healthcheck.Test. The EXACT shell
-#     wrap of the original — CMD-SHELL ["CMD-SHELL","/bin/sh -c /pause"] — is the
-#     mistranslation (XFAIL, keep GREEN); the EXACT preserved exec form ["CMD","/pause"]
-#     is the true "provider fixed" signal and SELF-CLEARS to a loud NOTE — independent of
-#     whether the check binary ever exits. ANY OTHER array HARD-FAILS as inconclusive.
-#   * CAUSE ISOLATION: prove the break is the missing /bin/sh, not an absent check
-#     binary and not a never-exiting one. The health-check Log Output is empty in
-#     podman 5.x (the crun exec error is not recorded there), so we re-run the wrapped
-#     /bin/sh directly via `podman exec` and require the crun reason to name /bin/sh AND
-#     a not-found cause (executable file /bin/sh not found / no such file) — an unrelated
-#     exec error merely mentioning /bin/sh must NOT green the XFAIL. The /pause binary IS
-#     present (it is the image entrypoint), so the shell wrap is what breaks the check.
-# A pull failure was already handled above as a visible SKIP.
-if [ "$distroless_ok" = true ]; then
-	dl_cid=$(podman ps -aq --filter "label=com.docker.compose.project=$compose_proj" --filter "label=com.docker.compose.service=distroless" 2>/dev/null | head -n1)
-	[ -n "$dl_cid" ] || fail "distroless (shell-less) compose service container not found for project $compose_proj (compose up did not create it)"
-	dl_kind=$(podman inspect --format "{{if and .Config.Healthcheck .Config.Healthcheck.Test}}{{index .Config.Healthcheck.Test 0}}{{end}}" "$dl_cid" 2>/dev/null || echo "")
-	dl_test=$(podman inspect --format "{{if .Config.Healthcheck}}{{json .Config.Healthcheck.Test}}{{else}}null{{end}}" "$dl_cid" 2>/dev/null || echo "")
-	# EXACT expected forms (compact JSON, no spaces — Go json encoding of []string). The
-	# XFAIL is green ONLY for the exact shell-wrap of the original /pause exec command;
-	# the self-clear NOTE fires ONLY for the exact preserved CMD exec form. ANY OTHER
-	# translated array (mangled command, wrong binary, extra tokens) matches neither and
-	# HARD-FAILS below as inconclusive — it is never silently greened as XFAIL or NOTE.
-	dl_expected_exec="[\"CMD\",\"/pause\"]"
-	dl_expected_wrap="[\"CMD-SHELL\",\"/bin/sh -c /pause\"]"
-	dl_preserved=false
-	[ "$dl_test" = "$dl_expected_exec" ] && dl_preserved=true
-	dl_wrapped=false
-	[ "$dl_test" = "$dl_expected_wrap" ] && dl_wrapped=true
-	# Behavioral cause isolation: run the wrapped /bin/sh directly. It must fail for the
-	# SPECIFIC shell-absent reason (crun: executable file /bin/sh not found / no such
-	# file) — not merely emit a message that happens to mention /bin/sh — so an unrelated
-	# exec error naming /bin/sh cannot green the XFAIL. That pins the break on the missing
-	# shell, not an absent check binary (/pause is present) and not a never-exiting one.
-	dl_shellmissing=false
-	if dl_shellerr=$(podman exec "$dl_cid" /bin/sh -c ":" 2>&1); then
-		: # a shell IS present — the wrap would then actually run
-	else
-		case "$dl_shellerr" in
-		*/bin/sh*)
-			case "$dl_shellerr" in
-			*"no such file"* | *"No such file"* | *"not found"*) dl_shellmissing=true ;;
-			esac
-			;;
-		esac
-	fi
-	# Corroborating only (NOT the discriminator): the wrapped check never reaches
-	# healthy. Driven a few times purely to report the state in the message.
-	dl_health=$(drive_health "$dl_cid" 3)
-	if [ "$dl_preserved" = true ]; then
-		echo "NOTE (distroless XFAIL now obsolete): podman-compose PRESERVED the shell-less service exec-form check as the exact ${dl_test} (unwrapped CMD exec form) — the CMD->CMD-SHELL rewrite that broke distroless health checks is GONE and the provider now honors the exec form. This is the true provider-fixed signal (independent of whether /pause ever exits). Task 025a can raise this XFAIL to a HARD FAIL keyed on the preserved CMD exec form; revisit accepted limitation #2 in docs/rootless-podman.md. (Driven health state: ${dl_health}.)"
-	elif [ "$dl_wrapped" = true ] && [ "$dl_shellmissing" = true ]; then
-		echo "KNOWN-XFAIL (distroless): podman-compose 1.3 wrapped the shell-less service exec-form check into the exact ${dl_test}, reintroducing /bin/sh — which is ABSENT from this image (proven: podman exec /bin/sh -> ${dl_shellerr}). The /pause binary IS present (it is the image entrypoint), so the shell wrap — not an absent check binary and not a never-exiting one — is why the check fails (driven state: ${dl_health}). This actively reproduces the reported distroless SPIRE break and is the EXPECTED green state on this provider. See docs/rootless-podman.md Compose health-check behavior."
-	elif [ "$dl_wrapped" = true ]; then
-		fail "distroless XFAIL reproduction is inconclusive: the exec-form check was shell-wrapped to the expected ${dl_test}, but reproducing the wrap with podman exec /bin/sh did NOT fail for a shell-not-found reason (${dl_shellerr}) — cannot confirm the absent shell is the cause"
-	else
-		fail "distroless exec-form health check took an UNEXPECTED form (kind=${dl_kind}, test=${dl_test}); expected EXACTLY the CMD-SHELL wrap ${dl_expected_wrap} (KNOWN-XFAIL) or the preserved exec form ${dl_expected_exec} (provider fixed) — any other translated array (mangled / wrong-binary / extra-token) is inconclusive and fails hard"
-	fi
-fi
 
 # 5. Unqualified image names, through all three spellings. The compose file of a
 # project often names a public image without a registry, and it must resolve to
 # Docker Hub as it would for Docker. The image is not in the containers-common
 # alias list, so only the search registry can resolve it, and this throwaway
-# graphroot starts empty, so nothing is pre-cached. Each pull is checked by the
-# image it left, because podman-compose exits 0 when a pull fails, and the image
-# is removed before the next spelling, because a pull of a short name that
-# matches a local image skips the search registries.
+# graphroot starts empty, so nothing is pre-cached. The image is removed before the
+# next spelling, because a pull of a short name that matches a local image skips the
+# search registries.
 short_image="traefik/whoami:v1.11.0"
 short_ref="docker.io/traefik/whoami:v1.11.0"
 printf "services:\n  short:\n    image: %s\n" "$short_image" >"$compose_dir/short-name.yml"
@@ -437,22 +338,21 @@ for spelling in podman docker compose; do
 	case "$spelling" in
 	podman) pull_out=$(podman pull -q "$short_image" 2>&1) || fail "podman pull $short_image failed: $pull_out" ;;
 	docker) pull_out=$(docker pull -q "$short_image" 2>&1) || fail "docker pull $short_image (shim) failed: $pull_out" ;;
-	compose) pull_out=$(docker compose -f "$compose_dir/short-name.yml" -p "${compose_proj}sn" pull 2>&1) || true ;;
+	compose) pull_out=$(docker compose -f "$compose_dir/short-name.yml" -p "${compose_proj}sn" pull 2>&1) || fail "docker compose pull $short_image failed: $pull_out" ;;
 	esac
 	podman image exists "$short_ref" || fail "$spelling did not resolve the short name $short_image to $short_ref: $pull_out"
 	podman rmi -f "$short_ref" >/dev/null 2>&1 || fail "podman rmi $short_ref failed"
 done
 
-echo "Podman engine OK: rootless nested run, bridge published port, the compose subcommand, a Compose exec-form health check reaching healthy (with a negative control driven to unhealthy as expected), and short-name pulls through podman, docker and docker compose all work."
+echo "Podman engine OK: rootless nested run, bridge published port, the compose subcommand, Compose exec-form health checks (wired unchanged, driven to healthy and unhealthy), and short-name pulls through podman, docker and docker compose all work."
 ' 2>&1 | tee "$probe_log"
 rc=${PIPESTATUS[0]}
 set -e
 
-# Surface the distroless (shell-less) XFAIL self-skip (image could not be pulled) in
-# the umbrella banner via the parent-provided marker. This is the only condition the
-# probe self-skips; it stays GREEN either way (never a false pass, never a hard fail).
-if [ -n "${POWBOX_SMOKE_SKIP_MARKER:-}" ] && grep -q "SKIP \[DISTROLESS-XFAIL\]" "$probe_log"; then
-	printf '%s\n' "rootless Podman distroless Compose XFAIL reproduction (shell-less image could not be pulled)" >"$POWBOX_SMOKE_SKIP_MARKER"
+# Surface the distroless self-skip (image could not be pulled) in the umbrella banner
+# via the parent-provided marker. This is the only condition the probe self-skips.
+if [ -n "${POWBOX_SMOKE_SKIP_MARKER:-}" ] && grep -q "SKIP \[DISTROLESS\]" "$probe_log"; then
+	printf '%s\n' "rootless Podman distroless Compose health check (shell-less image could not be pulled)" >"$POWBOX_SMOKE_SKIP_MARKER"
 fi
 rm -f "$probe_log"
 

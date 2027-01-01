@@ -105,17 +105,21 @@ d=/tmp/powbox-gitleaks-probe && rm -rf "$d" && mkdir -p "$d/clean" "$d/leak" && 
 psql --version | grep -q "(PostgreSQL) 19\."
 pg-dev-up check 2>/dev/null | grep -q "^postgres (PostgreSQL) 19\."
 
-# Rootless Podman: the engine, the docker shim and podman-compose; the helpers
-# the engine runs (the uid/gid mappers, fuse-overlayfs, slirp4netns, pasta,
-# crun, catatonit, and netavark and aardvark-dns off PATH); the image-store
-# seeder; the engine drop-in, the conmon wrapper it selects and the docker-shim
-# notice marker; the node user's subordinate id ranges; and the XDG_RUNTIME_DIR
-# the entrypoint prepares. Stage 3 tests the engine itself, and checks that the image's
-# powbox.podman label agrees with the binary, but runs only on an image that
-# has podman, so these probes are what fail a full image that lost part of it.
+# Rootless Podman: the engine, the docker shim and podman-compose, at the
+# release the Dockerfile pins (bump the two together; the command also runs
+# podman, which needs an existing XDG_RUNTIME_DIR, and the entrypoint that
+# creates the real one does not run in this stage); the helpers the engine
+# runs (the uid/gid mappers, fuse-overlayfs, slirp4netns, pasta, crun,
+# catatonit, and netavark and aardvark-dns off PATH); the image-store seeder;
+# the engine drop-in, the conmon wrapper it selects and the docker-shim notice
+# marker; the node user's subordinate id ranges; and the XDG_RUNTIME_DIR the
+# entrypoint prepares. Stage 3 tests the engine itself, and checks that the
+# image's powbox.podman label agrees with the binary, but runs only on an image
+# that has podman, so these probes are what fail a full image that lost part of
+# it.
 command -v podman >/dev/null
 command -v docker >/dev/null
-command -v podman-compose >/dev/null
+XDG_RUNTIME_DIR=/tmp podman-compose --version | grep -Fqx "podman-compose version 1.6.0"
 for t in newuidmap newgidmap fuse-overlayfs slirp4netns pasta crun catatonit; do command -v "$t" >/dev/null; done
 [ -x /usr/lib/podman/netavark ] && [ -x /usr/lib/podman/aardvark-dns ]
 command -v seed-image-store.sh >/dev/null

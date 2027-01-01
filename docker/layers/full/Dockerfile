@@ -339,9 +339,10 @@ COPY --chmod=755 pg-dev-up /usr/local/bin/pg-dev-up
 # a user namespace, so the blast radius stays inside this container: no
 # privileged daemon, no host Docker socket. `podman-docker` provides a `docker`
 # command shim; on Debian 13's Podman 5.x the `podman compose` subcommand exists
-# and delegates to `podman-compose`, so `podman compose …` and `docker compose …`
-# (via the shim) both work — unlike bookworm's Podman 4.3.1, which had no
-# `compose` subcommand at all (only the standalone `podman-compose` binary).
+# and delegates to `podman-compose` (installed below), so `podman compose …` and
+# `docker compose …` (via the shim) both work — unlike bookworm's Podman 4.3.1,
+# which had no `compose` subcommand at all (only the standalone `podman-compose`
+# binary).
 # fuse-overlayfs is the rootless storage driver (needs /dev/fuse, passed through
 # by launch-agent.sh; entrypoint-core.sh falls back to vfs when it is absent);
 # slirp4netns/passt give rootless networking and netavark + aardvark-dns provide
@@ -350,7 +351,6 @@ COPY --chmod=755 pg-dev-up /usr/local/bin/pg-dev-up
 RUN apt-get update && apt-get install -y --no-install-recommends \
     podman \
     podman-docker \
-    podman-compose \
     uidmap \
     fuse-overlayfs \
     slirp4netns \
@@ -364,6 +364,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && { grep -q '^node:' /etc/subgid 2>/dev/null || echo 'node:100000:65536' >> /etc/subgid; } \
     && touch /etc/containers/nodocker \
     && mkdir -p -m 0755 /etc/containers/containers.conf.d /etc/containers/registries.conf.d
+
+# The compose provider comes from PyPI because trixie's podman-compose (1.3.0)
+# runs every exec-form health check (`test: ["CMD", …]`) through /bin/sh, which
+# an image without a shell cannot do. Bump the pin together with the version
+# probe in smoke-probes.txt. The sed covers the case the release leaves open: it
+# passes the array as JSON, and Podman 5.4 turns a JSON array of one word back
+# into a shell command, while it keeps the `CMD <word>` spelling as exec form.
+# The grep fails the build when a release changes that line; drop the edit once
+# Stage 3 of the smoke test passes without it.
+RUN pip3 install --no-cache-dir podman-compose==1.6.0 \
+    && module="$(python3 -c 'import podman_compose; print(podman_compose.__file__)')" \
+    && sed -i '/healthcheck_type == "CMD":/{n;s/json\.dumps(healthcheck_test)/"CMD " + healthcheck_test[0] if len(healthcheck_test) == 1 else &/}' "$module" \
+    && grep -qF '"CMD " + healthcheck_test[0] if' "$module" \
+    && python3 -m py_compile "$module"
 
 # Engine defaults for running Podman inside a container without systemd:
 # cgroupfs (no systemd cgroup delegation available), the file event logger

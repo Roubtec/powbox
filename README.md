@@ -1204,7 +1204,7 @@ Programs that write the file without the lock, Claude Code itself among them, ca
 
 The container also seeds `~/.claude/keybindings.json` when that file does not exist, with one binding, which makes Ctrl+Enter insert a new line in terminals that report modified keys, such as Windows Terminal 1.25 or later.
 Without it the key triggers Claude Code's "send now" there, which submits a half-written prompt.
-Older Windows Terminal versions, and the current one through tmux, send a line feed for it, which is a new line already, so the key now does the same in both.
+Older Windows Terminal versions, and the current one through tmux, send a line feed for it, which is a new line already, so the key now does the same with and without tmux.
 Some other terminals, gnome-terminal among them, send a plain Enter, which still submits and which no binding can change.
 "Send now" stays on Ctrl+X Ctrl+S, and Ctrl+J inserts a new line in every terminal.
 An existing file is never changed, so if you already have one, add `"ctrl+enter": "chat:newline"` to its `Chat` context yourself.

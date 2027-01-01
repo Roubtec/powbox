@@ -1198,6 +1198,9 @@ That means a fresh or reset Codex config starts with a richer native status line
 Claude likewise preserves existing `settings.json` values in the `claude-config` volume, and the container seeds one no-clobber default: a missing `respondToBashCommands` is set to `false`.
 That keeps a fresh Claude config's `!` bash commands context-only — their output feeds your next prompt instead of triggering a reply after each one (Claude Code's pre-2.1.186 behavior).
 Unlike the status line above, this default never re-asserts: set `respondToBashCommands` to `true` yourself and your choice survives every restart.
+Containers that start together take turns at this file through an `flock` on `~/.claude/.powbox-settings.lock`; a start that finds another container holding it for over 2 seconds leaves `settings.json` and the instruction file as found, says so, and does both on the next start.
+A `settings.json` that is empty is seeded afresh, and one that does not hold a single JSON object, whether garbled or a half-finished edit of yours, is replaced with the seeded defaults after its text is saved as `~/.claude/settings.json.powbox-replaced.XXXXXX`; the start names that file, so you can copy your settings back.
+Programs that write the file without the lock, Claude Code itself among them, can still lose a change saved at the very moment a container starts.
 
 ## House Lint and Format Configuration
 
@@ -1237,9 +1240,9 @@ workflows keep cost proportional to the change:
   is the only CI check on `full`, the set Tier 1 never builds —
   plus `scripts/run-pure-shell-tests.sh`, which discovers and runs in parallel
   every native-Linux-hermetic `scripts/test-*.sh` source suite not explicitly
-  routed to the smoke test. The current 32-suite set is `test-agent-instructions.sh`,
+  routed to the smoke test. The current 33-suite set is `test-agent-instructions.sh`,
   `test-apt-get-wrapper.sh`, `test-claude-hook-skew.sh`,
-  `test-context-mount-config.sh`, `test-detect-shadows.sh`,
+  `test-codex-hook-config.sh`, `test-context-mount-config.sh`, `test-detect-shadows.sh`,
   `test-egress-allow-list.sh`, `test-entrypoint-agent-registry.sh`,
   `test-golangci-lint-wrapper.sh`,
   `test-image-store-writer-gate.sh`, `test-launcher-muse.sh`,

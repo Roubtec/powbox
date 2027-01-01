@@ -204,6 +204,9 @@ if ($dockerArgs[0] -eq "container" -and $dockerArgs[1] -eq "inspect") {
   if ($dockerArgs.Count -gt 3 -and $dockerArgs[2] -eq "--format" -and $dockerArgs[3].Contains("State.Running")) {
     Write-Output $env:POWBOX_FAKE_RUNNING
   }
+  elseif ($dockerArgs.Count -gt 3 -and $dockerArgs[2] -eq "--format" -and $dockerArgs[3].Contains("powbox.egress-hash")) {
+    Write-Output $env:POWBOX_FAKE_EGRESS_HASH
+  }
   exit 0
 }
 if ($dockerArgs[0] -eq "inspect" -and $dockerArgs.Count -gt 2 -and $dockerArgs[1] -eq "--format") {
@@ -229,6 +232,12 @@ Set-Content -LiteralPath (Join-Path $migrationBin "docker.ps1") -Value $fakeDock
 $oldPath = $env:PATH
 $oldGitConfigPath = $env:GIT_CONFIG_PATH
 $pathSeparator = [System.IO.Path]::PathSeparator
+# The launcher reads this checkout's own .powbox-egress. The fake container must
+# carry the matching label, or the egress check recreates it before the env check.
+$env:POWBOX_PRINT_EGRESS = "1"
+$migrationEgress = @(& $psExe -NoProfile -File $launcher -Agent claude -ProjectPath $migrationProject 2>$null)
+Remove-Item Env:POWBOX_PRINT_EGRESS
+$migrationEgressHash = "$($migrationEgress -like 'EGRESS_HASH=*')" -replace '^EGRESS_HASH=', ''
 try {
   $env:PATH = "$migrationBin$pathSeparator$oldPath"
   $env:POWBOX_FAKE_DOCKER_LOG = Join-Path $migrationRoot "docker.log"
@@ -236,6 +245,7 @@ try {
   $env:POWBOX_FAKE_WT = $migrationId["WT_VOLUME"]
   $env:POWBOX_FAKE_NUGET_SET = "false"
   $env:POWBOX_FAKE_PLAYWRIGHT_SET = "false"
+  $env:POWBOX_FAKE_EGRESS_HASH = $migrationEgressHash
   $env:GIT_CONFIG_PATH = Join-Path $migrationRoot "missing-gitconfig"
 
   Set-Content -LiteralPath $env:POWBOX_FAKE_DOCKER_LOG -Value ""
@@ -337,7 +347,7 @@ try {
 }
 finally {
   $env:PATH = $oldPath
-  foreach ($name in @("POWBOX_FAKE_DOCKER_LOG", "POWBOX_FAKE_RUNNING", "POWBOX_FAKE_NM", "POWBOX_FAKE_WT", "POWBOX_FAKE_NUGET_SET", "POWBOX_FAKE_NUGET", "POWBOX_FAKE_PLAYWRIGHT_SET", "POWBOX_FAKE_PLAYWRIGHT")) {
+  foreach ($name in @("POWBOX_FAKE_DOCKER_LOG", "POWBOX_FAKE_RUNNING", "POWBOX_FAKE_NM", "POWBOX_FAKE_WT", "POWBOX_FAKE_NUGET_SET", "POWBOX_FAKE_NUGET", "POWBOX_FAKE_PLAYWRIGHT_SET", "POWBOX_FAKE_PLAYWRIGHT", "POWBOX_FAKE_EGRESS_HASH")) {
     Remove-Item "Env:$name" -ErrorAction SilentlyContinue
   }
   if ($null -eq $oldGitConfigPath) { Remove-Item Env:GIT_CONFIG_PATH -ErrorAction SilentlyContinue }
